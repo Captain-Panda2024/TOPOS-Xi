@@ -134,3 +134,10 @@ TOPOS-Ξは3つの核となる原則に基づいています：
 
 [トップへ戻る](#-topos-ξ-位相と量子が織りなす新次元のプログラミング言語)
 </div>
+
+## 正本宣言（2026-12-21）
+
+実装の正本は `src/compiler.py`（Lexer / Parser / SemanticAnalyzer / Interpreter）と
+`topos.py` CLI である。派生実装 `interp_*.py` / `sem_anal_*.py` は `archive/` へ移し、
+参照専用とする。修正は正本に対してのみ行う。
+examples17本の期待結果は `examples/EXPECTED.md`、回帰テストは `tests/test_examples.py`。

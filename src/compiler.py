@@ -349,9 +349,21 @@ class SemanticAnalyzer:
             ss, st = step_info.get('source'), step_info.get('target')
             if isinstance(ss, str): ss = TypeExpr('*', [TypeExpr(p.strip(), []) for p in ss.split('*')]) if '*' in ss else TypeExpr(ss, [])
             if isinstance(st, str): st = TypeExpr('*', [TypeExpr(p.strip(), []) for p in st.split('*')]) if '*' in st else TypeExpr(st, [])
-            if step_info.get('type') in ('Space', 'ExternalEntity', 'Manifold'):
-                 if not ss: ss = TypeExpr(step_name, [])
-                 if not st: st = TypeExpr(step_name, [])
+            if step_info.get('type') in ('Space', 'Manifold') or step_info.get('class') in ('Shape', 'Manifold'):
+                 # A type name in a path is a state in the transition sequence,
+                 # not an identity morphism. Moving to a different state is the
+                 # mapping itself; Euler characteristic must be preserved
+                 # (Sphere->Torus is rejected), while orientability may change
+                 # under a mapping that is not a homeomorphism
+                 # (Torus->KleinBottle is a valid example).
+                 if cursor_type and not self._is_equivalent(cursor_type, TypeExpr(step_name, []), scope):
+                     cp = self._resolve_type_properties(cursor_type, scope)
+                     np_ = self._resolve_type_properties(TypeExpr(step_name, []), scope)
+                     ce, ne = cp.get('euler_characteristic'), np_.get('euler_characteristic')
+                     if ce is not None and ne is not None and ce != ne:
+                         raise SemanticError(f"Topological Violation in '{context_name}': {cursor_type}(X={ce}) -> {step_name}(X={ne})")
+                 cursor_type = TypeExpr(step_name, [])
+                 continue
             if ss and cursor_type and not self._is_equivalent(cursor_type, ss, scope) and step_name != 'init':
                 raise SemanticError(f"Composition Error in '{context_name}': Step '{step_name}' expects source {ss}, but previous output was {cursor_type}")
             if st: cursor_type = st
@@ -373,15 +385,21 @@ class SemanticAnalyzer:
             if sn in self.symbol_table and self.symbol_table[sn].get('effect') == 'Collapse_Wavefunction': print(f"      [WARNING] Step '{sn}' causes Wavefunction Collapse.")
 
     def _verify_assignment(self, target_type: TypeExpr, value: str):
+        # Boolean/Number/String are builtin types (lexer keywords, interpreter
+        # support, stdlib properties use them); each branch must return, or a
+        # valid Boolean fell through the elif chain to "Unknown Type".
         tn = target_type.name
-        if tn == 'Boolean' and value not in ('true', 'false'): raise SemanticError(f"Type Mismatch: Expected Boolean, got '{value}'")
-        elif tn == 'Number':
+        if tn == 'Boolean':
+            if value not in ('true', 'false'): raise SemanticError(f"Type Mismatch: Expected Boolean, got '{value}'")
+            return
+        if tn == 'Number':
             try: float(value)
             except ValueError: raise SemanticError(f"Type Mismatch: Expected Number, got '{value}'")
-        elif tn in ('String', '*'): pass
-        elif tn in self.symbol_table: print(f"    [TypeCheck] Verified existence of type '{tn}' in Symbol Table.")
-        elif tn in ('Topology', 'Quantum'): pass
-        else: raise SemanticError(f"Unknown Type: '{tn}'.")
+            return
+        if tn in ('String', '*'): return
+        if tn in self.symbol_table: print(f"    [TypeCheck] Verified existence of type '{tn}' in Symbol Table."); return
+        if tn in ('Topology', 'Quantum'): return
+        raise SemanticError(f"Unknown Type: '{tn}'.")
 
 # --- Quantum Simulator ---
 
