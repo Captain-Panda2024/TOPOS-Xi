@@ -1,4 +1,7 @@
 # TOPOS-Ξ Core Language Specification
+
+> **位置づけ（2026-12-21 第1段）**: 言語核の規範は `grammar-spec.md` v3.1（Frozen Core）と `core-freeze.md`。本書は拡張の設計メモであり、核と重なる部分では grammar-spec が優先する。
+
 Version: 3.0
 Status: Official Specification
 Last Updated: 2024-12-26
