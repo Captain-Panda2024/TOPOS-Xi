@@ -1,148 +1,33 @@
-import re
+"""TOPOS-Ξ compiler: semantic analyzer + interpreter.
+
+Stage 2 split Lexer/Parser/AST into src/lexer.py, src/parser.py and
+src/ast_nodes.py. This module re-exports them so existing imports
+(topos.py, tests) keep working unchanged.
+"""
 import os
+import re
 import glob
 import math
 import random
-from enum import Enum, auto
 from dataclasses import dataclass
 from typing import List, Optional, Any, Dict
 
-# --- Lexer ---
-
-class TokenType(Enum):
-    KEYWORD = auto()
-    IDENTIFIER = auto()
-    NUMBER = auto()
-    STRING = auto()
-    OPERATOR = auto()
-    DELIMITER = auto()
-    EOF = auto()
-
-@dataclass
-class Token:
-    type: TokenType
-    value: str
-    line: int
-    column: int
-
-class Lexer:
-    KEYWORDS = {
-        'space', 'shape', 'mapping', 'path', 'properties',
-        'quantum', 'topology', 'transform', 'verify',
-        'Boolean', 'Number', 'String', 'match'
-    }
-
-    TOKEN_SPEC = [
-        ('NUMBER',   r'\d+(\.\d*)?'),
-        ('COMMENT',  r'//.*'),
-        ('IDENTIFIER', r'[A-Za-z_][A-Za-z0-9_]*'),
-        ('OPERATOR', r'->|[=<>+\-*/]') ,
-        ('DELIMITER', r'[\{\}\(\)\[\],;:]'),
-        ('STRING',   r'"[^"]*"'),
-        ('SKIP',     r'[ \t]+'),
-        ('NEWLINE',  r'\n'),
-        ('MISMATCH', r'.'),
-    ]
-
-    def __init__(self, source_code: str):
-        self.source_code = source_code
-        self.tokens = []
-
-    def tokenize(self) -> List[Token]:
-        line_num = 1
-        line_start = 0
-        re_token = re.compile('|'.join(f'(?P<{name}>{pattern})' for name, pattern in self.TOKEN_SPEC))
-        
-        for mo in re_token.finditer(self.source_code):
-            kind = mo.lastgroup
-            value = mo.group()
-            column = mo.start() - line_start + 1
-            
-            if kind == 'NUMBER':
-                self.tokens.append(Token(TokenType.NUMBER, value, line_num, column))
-            elif kind == 'IDENTIFIER':
-                type = TokenType.KEYWORD if value in self.KEYWORDS else TokenType.IDENTIFIER
-                self.tokens.append(Token(type, value, line_num, column))
-            elif kind == 'OPERATOR':
-                self.tokens.append(Token(TokenType.OPERATOR, value, line_num, column))
-            elif kind == 'DELIMITER':
-                self.tokens.append(Token(TokenType.DELIMITER, value, line_num, column))
-            elif kind == 'STRING':
-                self.tokens.append(Token(TokenType.STRING, value[1:-1], line_num, column))
-            elif kind == 'NEWLINE':
-                line_start = mo.end()
-                line_num += 1
-            elif kind == 'SKIP' or kind == 'COMMENT':
-                continue
-            elif kind == 'MISMATCH':
-                raise SyntaxError(f'Unexpected character {value!r} at line {line_num}, column {column}')
-        
-        self.tokens.append(Token(TokenType.EOF, '', line_num, 0))
-        return self.tokens
-
-# --- AST Nodes ---
-
-@dataclass
-class ASTNode:
-    pass
-
-@dataclass
-class TypeExpr(ASTNode):
-    name: str
-    params: List['TypeExpr'] = None
-    
-    def __repr__(self):
-        if self.name == '*':
-            return f"{self.params[0]} * {self.params[1]}"
-        if self.params:
-            return f"{self.name}<{', '.join(map(str, self.params))}>"
-        return self.name
-
-@dataclass
-class PropertyDef(ASTNode):
-    name: str
-    type: TypeExpr
-    default: Optional[Any] = None
-
-@dataclass
-class Parameter(ASTNode):
-    name: str
-    type: TypeExpr
-
-@dataclass
-class MappingCall(ASTNode):
-    name: str
-    args: List[Any] # str or MappingCall
-
-@dataclass
-class LambdaMapping(ASTNode):
-    params: List[Parameter]
-    path: List[Any]
-
-@dataclass
-class MatchCase(ASTNode):
-    value: str
-    path: List[Any]
-
-@dataclass
-class MatchExpr(ASTNode):
-    target: str
-    cases: List[MatchCase]
-
-@dataclass
-class MappingDef(ASTNode):
-    name: str
-    params: List[Parameter]
-    properties: List[PropertyDef]
-    path: List[Any]  # List[str | MappingCall | LambdaMapping | MatchExpr]
-    source: Optional[TypeExpr] = None
-    target: Optional[TypeExpr] = None
-
-@dataclass
-class SpaceDef(ASTNode):
-    name: str
-    properties: List[PropertyDef]
-    members: List[ASTNode]
+try:
+    from .lexer import Lexer, Token, TokenType
+    from .parser import Parser
+    from .ast_nodes import (
+        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
+        ast_to_jsonable,
+    )
+except ImportError:  # direct module import (tests add src/ to sys.path)
+    from lexer import Lexer, Token, TokenType
+    from parser import Parser
+    from ast_nodes import (
+        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
+        ast_to_jsonable,
+    )
 
 # --- StdLib Loader ---
 
@@ -592,140 +477,3 @@ class Interpreter:
                 
                 print(f"{ind}  -> Step: {sn} (out: {cv})")
         return cv
-
-# --- Parser ---
-
-class Parser:
-    def __init__(self, tokens: List[Token]):
-        self.tokens, self.pos = tokens, 0
-    def peek(self) -> Token: return self.tokens[self.pos]
-    def consume(self, et: Optional[TokenType] = None, ev: Optional[str] = None) -> Token:
-        t = self.peek()
-        if et and t.type != et: raise SyntaxError(f'Expected {et}, got {t.type} at {t.line}:{t.column}')
-        if ev and t.value != ev: raise SyntaxError(f'Expected "{ev}", got "{t.value}" at {t.line}:{t.column}')
-        self.pos += 1
-        return t
-    def parse_program(self) -> List[SpaceDef]:
-        ss = []
-        while self.peek().type != TokenType.EOF: ss.append(self.parse_space())
-        return ss
-    def parse_space(self) -> SpaceDef:
-        self.consume(TokenType.KEYWORD, 'space')
-        n = self.consume(TokenType.IDENTIFIER).value
-        self.consume(TokenType.DELIMITER, '{')
-        ps, ms = [], []
-        if self.peek().value == 'properties': ps = self.parse_properties()
-        while self.peek().value != '}':
-            if self.peek().value == 'mapping': ms.append(self.parse_mapping())
-            else: self.pos += 1
-        self.consume(TokenType.DELIMITER, '}')
-        return SpaceDef(n, ps, ms)
-    def parse_properties(self) -> List[PropertyDef]:
-        self.consume(TokenType.KEYWORD, 'properties')
-        self.consume(TokenType.DELIMITER, '{')
-        ps = []
-        while self.peek().value != '}':
-            n = self.consume(TokenType.IDENTIFIER).value
-            self.consume(TokenType.DELIMITER, ':')
-            t, d = self.parse_type(), None
-            if self.peek().value == '=':
-                self.consume(TokenType.OPERATOR, '=')
-                d = self.parse_value_or_call()
-            ps.append(PropertyDef(n, t, d))
-        self.consume(TokenType.DELIMITER, '}')
-        return ps
-    def parse_type(self) -> TypeExpr:
-        l = self.parse_type_atom()
-        if self.peek().value == '*':
-            self.consume(TokenType.OPERATOR, '*')
-            return TypeExpr('*', [l, self.parse_type()])
-        return l
-    def parse_type_atom(self) -> TypeExpr:
-        if self.peek().value == '(': 
-            self.consume(TokenType.DELIMITER, '(')
-            t = self.parse_type()
-            self.consume(TokenType.DELIMITER, ')')
-            return t
-        n = self.consume().value
-        ps = []
-        if self.peek().value == '<':
-            self.consume(TokenType.OPERATOR, '<')
-            while True:
-                ps.append(self.parse_type())
-                if self.peek().value == '>': break
-                self.consume(TokenType.DELIMITER, ',')
-            self.consume(TokenType.OPERATOR, '>')
-        return TypeExpr(n, ps)
-    def parse_params(self) -> List[Parameter]:
-        self.consume(TokenType.DELIMITER, '(')
-        ps = []
-        while self.peek().value != ')':
-            n = self.consume(TokenType.IDENTIFIER).value
-            self.consume(TokenType.DELIMITER, ':')
-            ps.append(Parameter(n, self.parse_type()))
-            if self.peek().value == ',': self.consume(TokenType.DELIMITER, ',')
-        self.consume(TokenType.DELIMITER, ')')
-        return ps
-    def parse_value_or_call(self) -> Any:
-        t = self.peek()
-        if t.type == TokenType.IDENTIFIER:
-            n = self.consume(TokenType.IDENTIFIER).value
-            if self.peek().value == '(': 
-                self.consume(TokenType.DELIMITER, '(')
-                args = []
-                while self.peek().value != ')':
-                    args.append(self.parse_value_or_call())
-                    if self.peek().value == ',': self.consume(TokenType.DELIMITER, ',')
-                self.consume(TokenType.DELIMITER, ')')
-                return MappingCall(n, args)
-            return n
-        if t.type in (TokenType.STRING, TokenType.NUMBER): return self.consume().value
-        raise SyntaxError(f"Unexpected token: {t}")
-    def parse_path_content(self) -> List[Any]:
-        self.consume(TokenType.KEYWORD, 'path')
-        self.consume(TokenType.DELIMITER, '{')
-        path = []
-        while self.peek().value != '}':
-            if self.peek().value == '(': 
-                lp = self.parse_params()
-                self.consume(TokenType.DELIMITER, '{')
-                lpc = self.parse_path_content()
-                self.consume(TokenType.DELIMITER, '}')
-                path.append(LambdaMapping(lp, lpc))
-            elif self.peek().value == 'match':
-                self.consume(TokenType.KEYWORD, 'match')
-                self.consume(TokenType.DELIMITER, '(')
-                t = self.consume(TokenType.IDENTIFIER).value
-                self.consume(TokenType.DELIMITER, ')')
-                self.consume(TokenType.DELIMITER, '{')
-                cs = []
-                while self.peek().value != '}':
-                    v = self.consume().value
-                    self.consume(TokenType.OPERATOR, '->')
-                    self.consume(TokenType.DELIMITER, '{')
-                    cpc = self.parse_path_content()
-                    self.consume(TokenType.DELIMITER, '}')
-                    cs.append(MatchCase(v, cpc))
-                self.consume(TokenType.DELIMITER, '}')
-                path.append(MatchExpr(t, cs))
-            else: path.append(self.parse_value_or_call())
-            if self.peek().value == '->': self.consume(TokenType.OPERATOR, '->')
-        self.consume(TokenType.DELIMITER, '}')
-        return path
-    def parse_mapping(self) -> MappingDef:
-        self.consume(TokenType.KEYWORD, 'mapping')
-        n, ps = self.consume(TokenType.IDENTIFIER).value, self.parse_params()
-        ss, st = None, None
-        if self.peek().value == ':':
-            self.consume(TokenType.DELIMITER, ':')
-            ss = self.parse_type()
-            self.consume(TokenType.OPERATOR, '->')
-            st = self.parse_type()
-        elif self.peek().value == '->':
-            self.consume(TokenType.OPERATOR, '->')
-            st = self.parse_type()
-        self.consume(TokenType.DELIMITER, '{')
-        props = self.parse_properties() if self.peek().value == 'properties' else []
-        path = self.parse_path_content()
-        self.consume(TokenType.DELIMITER, '}')
-        return MappingDef(n, ps, props, path, ss, st)
