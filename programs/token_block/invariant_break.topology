@@ -1,0 +1,70 @@
+// TOPOS-Xi Real Program #1: Single-Track Section Token Control (Invariant Break)
+// Violates `invariant occupied_trains < 2` by setting occupied_trains = 2.
+// Passes static `check`, halts at runtime with `[Invariant] Violation` in Interpreter & C.
+
+space EmptySection {
+    properties {
+        empty_trains: Number = 0
+        invariant empty_trains = 0
+    }
+}
+
+space OccupiedSection {
+    properties {
+        occupied_trains: Number = 2
+        invariant occupied_trains < 2
+    }
+}
+
+space Token {
+    properties {
+        token_count: Number = 1
+        invariant token_count = 1
+    }
+}
+
+space TokenBlock {
+    mapping enter(): EmptySection * Token -> OccupiedSection {
+        path {
+            init
+        }
+    }
+
+    mapping leave(): OccupiedSection -> EmptySection * Token {
+        path {
+            init
+        }
+    }
+
+    mapping schedule(): EmptySection * Token -> EmptySection * Token {
+        path {
+            enter -> leave -> enter -> leave
+        }
+    }
+
+    mapping step_seq(seq: String) {
+        properties {
+            invariant monotonic(seq)
+        }
+        path {
+            match(seq) {
+                "1" -> { path { step_seq("2") } }
+                "2" -> { path { step_seq("3") } }
+                "3" -> { path { step_seq("4") } }
+                "4" -> { path { end } }
+            }
+        }
+    }
+
+    mapping run_sequence() {
+        path {
+            step_seq("1")
+        }
+    }
+
+    mapping main() {
+        path {
+            schedule -> run_sequence
+        }
+    }
+}
