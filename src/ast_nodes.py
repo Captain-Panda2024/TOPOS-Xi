@@ -39,6 +39,16 @@ class PropertyDef(ASTNode):
 
 
 @dataclass
+class InvariantDecl(ASTNode):
+    predicate: Optional[str] = None
+    args: List[Any] = field(default_factory=list)  # List[str | MappingCall]
+    left: Optional[Any] = None
+    op: Optional[str] = None
+    right: Optional[Any] = None
+    text: str = ""
+
+
+@dataclass
 class Parameter(ASTNode):
     name: str
     type: TypeExpr
@@ -76,6 +86,7 @@ class MappingDef(ASTNode):
     path: List[Any]  # List[str | MappingCall | LambdaMapping | MatchExpr]
     source: Optional[TypeExpr] = None
     target: Optional[TypeExpr] = None
+    invariants: List[InvariantDecl] = field(default_factory=list)
 
 
 @dataclass
@@ -83,6 +94,7 @@ class SpaceDef(ASTNode):
     name: str
     properties: List[PropertyDef]
     members: List[ASTNode]
+    invariants: List[InvariantDecl] = field(default_factory=list)
 
 
 def ast_to_jsonable(node: Any) -> Any:
@@ -92,7 +104,10 @@ def ast_to_jsonable(node: Any) -> Any:
         for f in node.__dataclass_fields__.values():
             if f.name in ("line", "column"):
                 continue
-            out[f.name] = ast_to_jsonable(getattr(node, f.name))
+            val = getattr(node, f.name)
+            if f.name == "invariants" and not val:
+                continue
+            out[f.name] = ast_to_jsonable(val)
         return out
     if isinstance(node, (list, tuple)):
         return [ast_to_jsonable(x) for x in node]

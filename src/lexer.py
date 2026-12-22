@@ -26,7 +26,7 @@ class Token:
 class Lexer:
     KEYWORDS = {
         'space', 'shape', 'mapping', 'path', 'properties',
-        'quantum', 'topology', 'transform', 'verify',
+        'quantum', 'topology', 'transform', 'verify', 'invariant',
         'Boolean', 'Number', 'String', 'match'
     }
 

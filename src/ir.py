@@ -17,12 +17,12 @@ from typing import Any, Dict, FrozenSet, List, Optional
 
 try:
     from .ast_nodes import (
-        TypeExpr, PropertyDef, Parameter, MappingCall,
+        TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
     from ast_nodes import (
-        TypeExpr, PropertyDef, Parameter, MappingCall,
+        TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
     )
 
@@ -93,6 +93,16 @@ class Branch(IRNode):
 
 
 @dataclass
+class IRInvariant(IRNode):
+    predicate: Optional[str] = None
+    args: List[Any] = field(default_factory=list)  # List[str | Call]
+    left: Optional[Any] = None  # None | str | Call
+    op: Optional[str] = None
+    right: Optional[Any] = None  # None | str | Call
+    text: str = ""
+
+
+@dataclass
 class Transition(IRNode):
     name: Optional[str]  # None for anonymous lambda transitions
     input_type: Optional[str] = None
@@ -100,6 +110,7 @@ class Transition(IRNode):
     params: List[StateDecl] = field(default_factory=list)
     states: List[StateDecl] = field(default_factory=list)
     body: List[IRNode] = field(default_factory=list)
+    invariants: List[IRInvariant] = field(default_factory=list)
 
 
 @dataclass
@@ -107,6 +118,7 @@ class IRSpace(IRNode):
     name: str
     states: List[StateDecl] = field(default_factory=list)
     transitions: List[Transition] = field(default_factory=list)
+    invariants: List[IRInvariant] = field(default_factory=list)
 
 
 @dataclass
@@ -217,6 +229,25 @@ def _convert_steps(steps: List[Any], fallback_line: int, fallback_col: int) -> L
     return out
 
 
+def _convert_invariant_val(val: Any) -> Any:
+    if isinstance(val, MappingCall):
+        return _convert_call(val)
+    return val
+
+
+def _convert_invariant(inv: InvariantDecl) -> IRInvariant:
+    return IRInvariant(
+        predicate=inv.predicate,
+        args=[_convert_invariant_val(a) for a in inv.args],
+        left=_convert_invariant_val(inv.left),
+        op=inv.op,
+        right=_convert_invariant_val(inv.right),
+        text=inv.text,
+        line=inv.line,
+        column=inv.column,
+    )
+
+
 def _convert_mapping(node: MappingDef) -> Transition:
     if node.source is not None:
         input_type = format_type(node.source)
@@ -230,6 +261,7 @@ def _convert_mapping(node: MappingDef) -> Transition:
         params=[_convert_param(p) for p in node.params],
         states=[_convert_property(p) for p in node.properties],
         body=_convert_steps(node.path, node.line, node.column),
+        invariants=[_convert_invariant(inv) for inv in node.invariants],
         line=node.line,
         column=node.column,
     )
@@ -247,6 +279,7 @@ def _convert_space(space: SpaceDef) -> IRSpace:
         name=space.name,
         states=states,
         transitions=transitions,
+        invariants=[_convert_invariant(inv) for inv in space.invariants],
         line=space.line,
         column=space.column,
     )
@@ -264,7 +297,10 @@ def ir_to_jsonable(ir: Any) -> Any:
         for f in ir.__dataclass_fields__.values():
             if f.name in ("line", "column"):
                 continue
-            out[f.name] = ir_to_jsonable(getattr(ir, f.name))
+            val = getattr(ir, f.name)
+            if f.name == "invariants" and not val:
+                continue
+            out[f.name] = ir_to_jsonable(val)
         return out
     if isinstance(ir, IRProgram):
         return {

@@ -773,4 +773,152 @@ static inline int topos_match_select(const char *tv, const char *const *patterns
     return -1;
 }
 
+static inline void topos_inv_fail(const char *text, int line, int col, const char *detail) {
+    fflush(stdout);
+    if (detail && detail[0] != '\0') {
+        fprintf(stderr, "[Invariant] Violation: %s at %d:%d (%s)\n", text, line, col, detail);
+    } else {
+        fprintf(stderr, "[Invariant] Violation: %s at %d:%d\n", text, line, col);
+    }
+    exit(1);
+}
+
+static inline int topos_inv_to_double(ToposValue v, double *out) {
+    double d = 0.0;
+    switch (v.kind) {
+        case TOPOS_NUMBER:
+            d = v.as.number;
+            break;
+        case TOPOS_INT:
+            d = (double)v.as.integer;
+            break;
+        case TOPOS_STRING:
+            if (!topos_parse_double(v.as.str, &d)) return 0;
+            break;
+        default:
+            return 0;
+    }
+    if (isnan(d)) return 0;
+    *out = d;
+    return 1;
+}
+
+static inline int topos_inv_value_eq(ToposRuntime *rt, ToposValue a, ToposValue b) {
+    if (a.kind == TOPOS_QUBIT) {
+        a = topos_str(rt, topos_value_to_cstr(rt, a));
+    }
+    if (b.kind == TOPOS_QUBIT) {
+        b = topos_str(rt, topos_value_to_cstr(rt, b));
+    }
+    if (a.kind != b.kind) {
+        return 0;
+    }
+    switch (a.kind) {
+        case TOPOS_NONE:
+            return 1;
+        case TOPOS_BOOL:
+            return a.as.boolean == b.as.boolean;
+        case TOPOS_NUMBER:
+            return a.as.number == b.as.number;
+        case TOPOS_INT:
+            return a.as.integer == b.as.integer;
+        case TOPOS_STRING:
+            return strcmp(a.as.str, b.as.str) == 0;
+        case TOPOS_PAIR:
+            return topos_inv_value_eq(rt, a.as.pair->left, b.as.pair->left)
+                && topos_inv_value_eq(rt, a.as.pair->right, b.as.pair->right);
+        case TOPOS_POSITION:
+            return topos_inv_value_eq(rt, a.as.pos->line, b.as.pos->line)
+                && topos_inv_value_eq(rt, a.as.pos->column, b.as.pos->column)
+                && topos_inv_value_eq(rt, a.as.pos->offset, b.as.pos->offset);
+        default:
+            return 0;
+    }
+}
+
+static inline void topos_inv_check_cmp(
+    ToposRuntime *rt,
+    ToposValue lv,
+    char op,
+    ToposValue rv,
+    const char *text,
+    int line,
+    int col
+) {
+    double lf = 0.0, rf = 0.0;
+    int lok = topos_inv_to_double(lv, &lf);
+    int rok = topos_inv_to_double(rv, &rf);
+    if (lok && rok) {
+        int ok = 0;
+        if (op == '<') ok = (lf < rf);
+        else if (op == '>') ok = (lf > rf);
+        else if (op == '=') ok = (lf == rf);
+        if (!ok) {
+            topos_inv_fail(text, line, col, NULL);
+        }
+        return;
+    }
+    if (op == '=') {
+        if (!topos_inv_value_eq(rt, lv, rv)) {
+            topos_inv_fail(text, line, col, NULL);
+        }
+        return;
+    }
+    topos_inv_fail(text, line, col, "evaluation error: non-numeric operand");
+}
+
+static inline int topos_inv_pos_field(ToposValue pos_val, const char *field, ToposValue *out) {
+    if (pos_val.kind != TOPOS_POSITION || !field) return 0;
+    if (strcmp(field, "line") == 0) {
+        *out = pos_val.as.pos->line;
+        return 1;
+    }
+    if (strcmp(field, "column") == 0) {
+        *out = pos_val.as.pos->column;
+        return 1;
+    }
+    if (strcmp(field, "offset") == 0) {
+        *out = pos_val.as.pos->offset;
+        return 1;
+    }
+    return 0;
+}
+
+static inline void topos_inv_check_monotonic(
+    ToposRuntime *rt,
+    const char *var_name,
+    const char *field_name,
+    int *initialized,
+    double *prev_val,
+    const char *text,
+    int line,
+    int col
+) {
+    ToposValue v = topos_resolve_var(rt, var_name);
+    if (v.kind == TOPOS_NONE) {
+        topos_inv_fail(text, line, col, "evaluation error: unresolved variable");
+    }
+    if (field_name && field_name[0] != '\0') {
+        ToposValue fv;
+        if (!topos_inv_pos_field(v, field_name, &fv)) {
+            topos_inv_fail(text, line, col, "evaluation error: missing position field");
+        }
+        v = fv;
+    }
+    double cur = 0.0;
+    if (!topos_inv_to_double(v, &cur)) {
+        topos_inv_fail(text, line, col, "evaluation error: non-numeric value");
+    }
+    if (!*initialized) {
+        *initialized = 1;
+        *prev_val = cur;
+        return;
+    }
+    double prev = *prev_val;
+    *prev_val = cur;
+    if (cur < prev) {
+        topos_inv_fail(text, line, col, NULL);
+    }
+}
+
 #endif /* TOPOS_RUNTIME_H */

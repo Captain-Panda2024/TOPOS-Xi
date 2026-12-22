@@ -1,0 +1,12 @@
+space Counter {
+    properties {
+        n: Number = 0
+        invariant n > 0
+    }
+
+    mapping main() {
+        path {
+            end
+        }
+    }
+}

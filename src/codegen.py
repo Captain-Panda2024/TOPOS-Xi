@@ -12,6 +12,7 @@ try:
         Branch,
         BranchCase,
         Call,
+        IRInvariant,
         IRNode,
         IRProgram,
         IRSpace,
@@ -23,6 +24,7 @@ except ImportError:  # direct module import (tests add src/ to sys.path)
         Branch,
         BranchCase,
         Call,
+        IRInvariant,
         IRNode,
         IRProgram,
         IRSpace,
@@ -90,6 +92,69 @@ class _CCodegen:
         self.helper_defs: List[str] = []
         # Per-space field deduplication map: space_idx -> {prop_name: c_field_name}
         self.space_fields: Dict[int, Dict[str, str]] = {}
+        # Runtime invariant state tracking (Stage 5)
+        self._mono_counter = 0
+        self._mono_ids: Dict[int, int] = {}
+        self.mono_decls: List[str] = []
+        self.spaces_with_runtime_invs: Dict[int, List[IRInvariant]] = {}
+
+    @staticmethod
+    def _is_runtime_invariant(inv: IRInvariant) -> bool:
+        return inv.predicate != "preserves_euler_characteristic"
+
+    def _get_mono_id(self, inv: IRInvariant) -> int:
+        key = id(inv)
+        if key not in self._mono_ids:
+            self._mono_counter += 1
+            mid = self._mono_counter
+            self._mono_ids[key] = mid
+            self.mono_decls.append(f"static int g_mono_init_{mid} = 0;")
+            self.mono_decls.append(f"static double g_mono_prev_{mid} = 0.0;")
+        return self._mono_ids[key]
+
+    def _emit_invariant_check(self, inv: IRInvariant, indent: str, lines: List[str]) -> None:
+        if not self._is_runtime_invariant(inv):
+            return
+        if inv.predicate == "monotonic":
+            mid = self._get_mono_id(inv)
+            var_name = str(inv.args[0]) if inv.args else ""
+            field_name = str(inv.args[1]) if len(inv.args) >= 2 else ""
+            lines.append(
+                f"{indent}topos_inv_check_monotonic("
+                f"rt, {_c_str(var_name)}, {_c_str(field_name)}, "
+                f"&g_mono_init_{mid}, &g_mono_prev_{mid}, "
+                f"{_c_str(inv.text)}, {inv.line}, {inv.column});"
+            )
+            return
+        if inv.predicate is None and inv.op:
+            lines.append(f"{indent}{{")
+            inner = indent + "    "
+            lv = self._emit_eval_arg(inv.left, inner, lines)
+            rv = self._emit_eval_arg(inv.right, inner, lines)
+            op_ch = inv.op[0]
+            lines.append(
+                f"{inner}topos_inv_check_cmp("
+                f"rt, {lv}, '{op_ch}', {rv}, "
+                f"{_c_str(inv.text)}, {inv.line}, {inv.column});"
+            )
+            lines.append(f"{indent}}}")
+
+    def _emit_invariants(
+        self,
+        invariants: List[IRInvariant],
+        indent: str,
+        lines: List[str],
+        skip_local_monotonic: set = None,
+    ) -> None:
+        for inv in invariants:
+            if (
+                skip_local_monotonic
+                and inv.predicate == "monotonic"
+                and inv.args
+                and inv.args[0] in skip_local_monotonic
+            ):
+                continue
+            self._emit_invariant_check(inv, indent, lines)
 
     def _next_tmp(self, prefix: str = "_t") -> str:
         self._tmp_counter += 1
@@ -126,6 +191,10 @@ class _CCodegen:
                 struct_lines.append("    int _dummy;")
             struct_lines.append(f"}} {struct_type};")
             struct_lines.append(f"static {struct_type} g_space_{s_idx};")
+            rt_invs = [inv for inv in space.invariants if self._is_runtime_invariant(inv)]
+            if rt_invs:
+                self.spaces_with_runtime_invs[s_idx] = rt_invs
+                struct_lines.append(f"static int g_space_ready_{s_idx} = 0;")
             struct_lines.append("")
             self.space_fields[s_idx] = fields
 
@@ -140,6 +209,24 @@ class _CCodegen:
             mapping_decls.append(decl)
             mapping_defs.append(self._emit_mapping_def(c_name, tr))
 
+        # 3.5. Generate space invariant checker functions (if any space has runtime invariants)
+        space_inv_decls: List[str] = []
+        space_inv_defs: List[str] = []
+        if self.spaces_with_runtime_invs:
+            for s_idx, rt_invs in self.spaces_with_runtime_invs.items():
+                fn = f"topos_check_space_invs_{s_idx}"
+                space_inv_decls.append(f"static void {fn}(ToposRuntime *rt);")
+                s_lines = [f"static void {fn}(ToposRuntime *rt) {{"]
+                self._emit_invariants(rt_invs, "    ", s_lines)
+                s_lines.append("}")
+                space_inv_defs.append("\n".join(s_lines))
+            space_inv_decls.append("static void topos_check_all_space_invs(ToposRuntime *rt);")
+            all_lines = ["static void topos_check_all_space_invs(ToposRuntime *rt) {"]
+            for s_idx in self.spaces_with_runtime_invs:
+                all_lines.append(f"    if (g_space_ready_{s_idx}) topos_check_space_invs_{s_idx}(rt);")
+            all_lines.append("}")
+            space_inv_defs.append("\n".join(all_lines))
+
         # 4. Generate main()
         main_def = self._emit_main()
 
@@ -151,13 +238,20 @@ class _CCodegen:
         ]
         if struct_lines:
             parts.extend(struct_lines)
-        if mapping_decls or self.helper_decls:
+        if self.mono_decls:
+            parts.extend(self.mono_decls)
+            parts.append("")
+        if mapping_decls or self.helper_decls or space_inv_decls:
             parts.append("/* Forward declarations */")
             parts.extend(mapping_decls)
             parts.extend(self.helper_decls)
+            parts.extend(space_inv_decls)
             parts.append("")
         for hdef in self.helper_defs:
             parts.append(hdef)
+            parts.append("")
+        for sdef in space_inv_defs:
+            parts.append(sdef)
             parts.append("")
         for mdef in mapping_defs:
             parts.append(mdef)
@@ -412,9 +506,16 @@ class _CCodegen:
             )
         for st in tr.states:
             self._emit_state_init(st, "    ", lines, space_slot=None)
+        if tr.invariants:
+            self._emit_invariants(tr.invariants, "    ", lines)
         lines.append("    ToposValue cv = (argc > 0) ? args[0] : topos_none();")
         self._emit_steps(tr.body, "    ", lines)
+        if tr.invariants:
+            local_names = {p.name for p in tr.params} | {s.name for s in tr.states}
+            self._emit_invariants(tr.invariants, "    ", lines, skip_local_monotonic=local_names)
         lines.append("    topos_scope_pop(rt);")
+        if self.spaces_with_runtime_invs:
+            lines.append("    topos_check_all_space_invs(rt);")
         lines.append("    return cv;")
         lines.append("}")
         return "\n".join(lines)
@@ -435,6 +536,9 @@ class _CCodegen:
                     self._emit_state_init(st, "    ", lines, space_slot=(s_idx, fields[st.name]))
             else:
                 lines.append(f"    (void)g_space_{s_idx};")
+            if s_idx in self.spaces_with_runtime_invs:
+                lines.append(f"    g_space_ready_{s_idx} = 1;")
+                lines.append(f"    topos_check_space_invs_{s_idx}(rt);")
 
         for c_name, _ in self.named_transitions:
             lines.append(f"    (void){c_name};")

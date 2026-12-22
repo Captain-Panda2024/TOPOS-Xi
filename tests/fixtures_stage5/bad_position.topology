@@ -1,0 +1,21 @@
+space Lex {
+    mapping scan(k: String) {
+        properties {
+            cur: Position = init_pos(1, 0, k)
+            invariant monotonic(cur, offset)
+        }
+        path {
+            match(k) {
+                "3" -> { path { scan("2") } }
+                "2" -> { path { scan("1") } }
+                "1" -> { path { end } }
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            scan("3")
+        }
+    }
+}

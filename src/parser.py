@@ -10,22 +10,28 @@ Stage 2 strictness (Captain approved 2026-12-21; examples impact measured 0):
 
 Every AST node gets line/column from the token that starts it.
 """
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Tuple
 
 try:
     from .lexer import Token, TokenType
     from .ast_nodes import (
-        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        ASTNode, TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
     from lexer import Token, TokenType
     from ast_nodes import (
-        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        ASTNode, TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
     )
 
 BUILTIN_TYPE_KEYWORDS = {'Boolean', 'Number', 'String'}
+
+
+def _format_value_or_call(expr: Any) -> str:
+    if isinstance(expr, MappingCall):
+        return f"{expr.name}({', '.join(_format_value_or_call(a) for a in expr.args)})"
+    return str(expr)
 
 
 class Parser:
@@ -36,6 +42,13 @@ class Parser:
         if self.pos < len(self.tokens):
             return self.tokens[self.pos]
         # Past the end: report the EOF token so errors stay positioned.
+        last = self.tokens[-1] if self.tokens else Token(TokenType.EOF, '', 1, 0)
+        return Token(TokenType.EOF, '', last.line, last.column)
+
+    def peek_ahead(self, offset: int = 1) -> Token:
+        idx = self.pos + offset
+        if idx < len(self.tokens):
+            return self.tokens[idx]
         last = self.tokens[-1] if self.tokens else Token(TokenType.EOF, '', 1, 0)
         return Token(TokenType.EOF, '', last.line, last.column)
 
@@ -61,9 +74,9 @@ class Parser:
         start = self.consume(TokenType.KEYWORD, 'space')
         n = self.consume(TokenType.IDENTIFIER).value
         self.consume(TokenType.DELIMITER, '{')
-        ps, ms = [], []
+        ps, invs, ms = [], [], []
         if self.peek().value == 'properties':
-            ps = self.parse_properties()
+            ps, invs = self.parse_properties()
         while self.peek().value != '}':
             t = self.peek()
             if t.type == TokenType.EOF:
@@ -75,13 +88,17 @@ class Parser:
                 raise SyntaxError(
                     f'Unexpected token "{t.value}" in space "{n}" at {t.line}:{t.column}')
         self.consume(TokenType.DELIMITER, '}')
-        return SpaceDef(n, ps, ms, line=start.line, column=start.column)
+        return SpaceDef(n, ps, ms, invariants=invs, line=start.line, column=start.column)
 
-    def parse_properties(self) -> List[PropertyDef]:
+    def parse_properties(self) -> Tuple[List[PropertyDef], List[InvariantDecl]]:
         self.consume(TokenType.KEYWORD, 'properties')
         self.consume(TokenType.DELIMITER, '{')
-        ps = []
+        ps: List[PropertyDef] = []
+        invs: List[InvariantDecl] = []
         while self.peek().value != '}':
+            if self.peek().type == TokenType.KEYWORD and self.peek().value == 'invariant':
+                invs.append(self.parse_invariant())
+                continue
             name_tok = self.consume(TokenType.IDENTIFIER)
             self.consume(TokenType.DELIMITER, ':')
             t, d = self.parse_type(), None
@@ -91,7 +108,56 @@ class Parser:
             ps.append(PropertyDef(name_tok.value, t, d,
                                   line=name_tok.line, column=name_tok.column))
         self.consume(TokenType.DELIMITER, '}')
-        return ps
+        return ps, invs
+
+    def parse_invariant(self) -> InvariantDecl:
+        start = self.consume(TokenType.KEYWORD, 'invariant')
+        t0 = self.peek()
+        t1 = self.peek_ahead(1)
+        if (t0.type == TokenType.IDENTIFIER
+                and t1.type == TokenType.DELIMITER
+                and t1.value == '('):
+            pred_tok = self.consume(TokenType.IDENTIFIER)
+            self.consume(TokenType.DELIMITER, '(')
+            args: List[Any] = []
+            if self.peek().value != ')':
+                while True:
+                    args.append(self.parse_value_or_call())
+                    if self.peek().value == ',':
+                        self.consume(TokenType.DELIMITER, ',')
+                        continue
+                    break
+            self.consume(TokenType.DELIMITER, ')')
+            text = f"{pred_tok.value}({', '.join(_format_value_or_call(a) for a in args)})"
+            return InvariantDecl(
+                predicate=pred_tok.value,
+                args=args,
+                left=None,
+                op=None,
+                right=None,
+                text=text,
+                line=start.line,
+                column=start.column,
+            )
+
+        left = self.parse_value_or_call()
+        op_tok = self.peek()
+        if op_tok.type != TokenType.OPERATOR or op_tok.value not in ('<', '>', '='):
+            raise SyntaxError(
+                f'Expected comparison operator ("<", ">", "="), got "{op_tok.value}" at {op_tok.line}:{op_tok.column}')
+        self.consume(TokenType.OPERATOR)
+        right = self.parse_value_or_call()
+        text = f"{_format_value_or_call(left)} {op_tok.value} {_format_value_or_call(right)}"
+        return InvariantDecl(
+            predicate=None,
+            args=[],
+            left=left,
+            op=op_tok.value,
+            right=right,
+            text=text,
+            line=start.line,
+            column=start.column,
+        )
 
     def parse_type(self) -> TypeExpr:
         l = self.parse_type_atom()
@@ -212,8 +278,8 @@ class Parser:
             self.consume(TokenType.OPERATOR, '->')
             st = self.parse_type()
         self.consume(TokenType.DELIMITER, '{')
-        props = self.parse_properties() if self.peek().value == 'properties' else []
+        props, invs = self.parse_properties() if self.peek().value == 'properties' else ([], [])
         path = self.parse_path_content()
         self.consume(TokenType.DELIMITER, '}')
-        return MappingDef(n, ps, props, path, ss, st,
+        return MappingDef(n, ps, props, path, ss, st, invariants=invs,
                           line=start.line, column=start.column)

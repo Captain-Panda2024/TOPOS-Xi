@@ -1,0 +1,27 @@
+space Count {
+    mapping wrap(x: String) {
+        path {
+            x
+        }
+    }
+
+    mapping countup(k: String) {
+        properties {
+            seen: String = wrap(k)
+            invariant monotonic(seen)
+        }
+        path {
+            match(k) {
+                "1" -> { path { countup("2") } }
+                "2" -> { path { countup("3") } }
+                "3" -> { path { end } }
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            countup("1")
+        }
+    }
+}

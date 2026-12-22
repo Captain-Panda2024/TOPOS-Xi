@@ -28,7 +28,7 @@
 次は拡張であり、核の凍結対象ではない。記述が既存仕様書にあっても規範ではない。
 
 - `shape` 定義、予約語 `quantum` / `topology` / `transform` / `verify` の構文
-- 保存性質の宣言構文 `invariant`（第5段で導入する。それまで入れない）
+- 保存性質の宣言構文 `invariant`（第5段で最小形を導入済み。§6 参照。それ以外の性質体系は拡張のまま）
 - `Observable<T>`、`Collection<T>`、依存型、型推論、部分型、別名
 - 量子ゲート体系、圏論の高度な構成（Functor・自然変換は stdlib の名前のみ）
 - 自己ホスティング（Phase 8）、TQFT（Phase 9）
@@ -96,3 +96,16 @@
   機械的に抽出し、grammar-spec v3.1 に全て現れることを検証する。
 - 回帰不変: `tests/test_examples.py`（check 17/17 期待通り、run 11/11 終了0）。
   本段は仕様書のみの変更で、実装は触っていない。
+
+## 6. 第5段改訂（2026-12-22）: `invariant` の導入
+
+工程表第5段「保存性質の検証」として、第1段凍結時点で予定されていた言語拡張である `invariant` 宣言構文の最小形を導入し、`grammar-spec.md` を v3.2 に改訂した。
+
+- **導入した最小形の範囲**:
+  - 字句: キーワード `invariant` を追加（キーワード9語）。他の字句規則は不変。
+  - 構文: `properties` ブロック内で property 定義と混在する `invariant <predicate_call | comparison>`。
+  - 組み込み predicate（閉じた集合2種）: 静的検証専用の `preserves_euler_characteristic()` と、実行時単調性検証の `monotonic(<name>[, <field>])`（`<field>` は `line` / `column` / `offset`）。
+  - comparison 形: `value_or_call ('<' | '>' | '=') value_or_call`（実行時検証）。
+  - 検証層: `SemanticAnalyzer` による整形性検証、IR 上の独立静的検証層 `src/verify.py`（および `topos.py verify`）、`Interpreter` および生成 C99 での実行時アサーション。
+- **回帰と互換性**: `invariant` を含まない既存プログラム（`examples/` 17本）の AST ノード数・IR ノード数・`check` / `run` / `ir` / `c` の挙動と出力は不変。
+- **未検証事項・未決事項**: 設計判断、実測結果、未検証項目および第3段・第4段未決事項との関係はリポジトリ直下の `STAGE5_NOTES.md` に記録する。

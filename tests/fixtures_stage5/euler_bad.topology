@@ -1,0 +1,11 @@
+space Topo {
+    properties {
+        invariant preserves_euler_characteristic()
+    }
+
+    mapping morph(): Sphere -> Torus {
+        path {
+            Sphere -> Torus
+        }
+    }
+}

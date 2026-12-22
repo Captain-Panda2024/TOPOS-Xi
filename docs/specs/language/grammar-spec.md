@@ -1,15 +1,15 @@
 # TOPOS-Ξ 文法仕様（言語核凍結版）
 
-Version: 3.1
-Status: **Frozen Core**（第1段「言語核凍結」、2026-12-21）
-Last Updated: 2026-12-21
-正本実装: `src/compiler.py`（Lexer / Parser / SemanticAnalyzer / Interpreter）＋ `topos.py` CLI
+Version: 3.2
+Status: **Frozen Core**（第5段改訂: `invariant` 導入、2026-12-22）
+Last Updated: 2026-12-22
+正本実装: `src/compiler.py`（SemanticAnalyzer / Interpreter）、`src/lexer.py` / `src/parser.py` / `src/ast_nodes.py`、`src/ir.py`、`src/verify.py`、`src/codegen.py` ＋ `topos.py` CLI
 凍結宣言と判断記録: `core-freeze.md`（同ディレクトリ）
 
-本書は実装と examples 17本から逆算して改訂した。旧版（v3.0 Draft、2024-12-27）に
+本書は実装と examples 17本から逆算して改訂した（v3.1）。第5段（2026-12-22）にて、工程表で予定されていた保存性質の宣言構文 `invariant`（最小形）と言語検証層（`verify`）を導入する改訂を行い v3.2 とした。旧版（v3.0 Draft、2024-12-27）に
 なかった match・lambda・積型・引数付き mapping・properties 内の関数呼び出し等を載せ、
 実装にない主張（shape 定義、依存型、Observable 等）は「拡張」として核から分離した。
-本書と実装が食い違う箇所の裁定は `core-freeze.md` §3 に記録する。
+本書と実装が食い違う箇所の裁定は `core-freeze.md` §3、第5段改訂の記録は `core-freeze.md` §6 に記録する。
 
 ## 0. 言語核（凍結対象）
 
@@ -23,13 +23,13 @@ Last Updated: 2026-12-21
 分岐は match、匿名遷移は lambda が担い、核に含める（examples 05/06 で実使用）。
 型は Boolean / Number / String / Qubit 等の具体型に、`Topology<T>` / `Quantum<T>`
 等のパラメータ付き型と積型 `A * B` を加えたもの。
-保存性質の宣言構文（invariant）は核に入れない。第5段で導入する。
+保存性質の宣言構文（`invariant`）は第5段改訂で最小形（predicate 形2種および比較形）を導入済みである。
 
 ## 1. 字句文法
 
 ```bnf
 keyword        ::= 'space' | 'mapping' | 'path' | 'properties' | 'match'
-                 | 'Boolean' | 'Number' | 'String'
+                 | 'invariant' | 'Boolean' | 'Number' | 'String'
 reserved       ::= 'shape' | 'quantum' | 'topology' | 'transform' | 'verify'
 identifier     ::= (letter | '_') (letter | digit | '_')*
 number_literal ::= digit+ ('.' digit*)?
@@ -40,7 +40,7 @@ comment        ::= '//' 行末まで
 whitespace     ::= ' ' | '\t' | '\n'
 ```
 
-- キーワードは上記8語。`Boolean` / `Number` / `String` は型名であると同時にキーワード。
+- キーワードは上記9語（第5段で `invariant` を追加）。`Boolean` / `Number` / `String` は型名であると同時にキーワード。
 - `reserved` の5語は予約語だが、核の構文では使わない（拡張用。§6）。
   大文字始まりの `Topology` / `Quantum` はキーワードではなく識別子である。
 - 数値リテラルに負号・指数表記はない。意味論上は浮動小数（Number）。
@@ -58,8 +58,11 @@ program            ::= space_definition*
 
 space_definition   ::= 'space' identifier '{' properties_block? mapping_definition* '}'
 
-properties_block   ::= 'properties' '{' property_definition* '}'
+properties_block   ::= 'properties' '{' (property_definition | invariant_decl)* '}'
 property_definition::= identifier ':' type_expression ('=' value_or_call)?
+invariant_decl     ::= 'invariant' (predicate_call | comparison)
+predicate_call     ::= identifier '(' (value_or_call (',' value_or_call)*)? ')'
+comparison         ::= value_or_call ('<' | '>' | '=') value_or_call
 
 mapping_definition ::= 'mapping' identifier '(' parameter_list? ')'
                        ( ':' type_expression '->' type_expression
@@ -107,6 +110,10 @@ value_or_call      ::= identifier ('(' (value_or_call (',' value_or_call)*)? ')'
   ワイルドカードは識別子 `_`。
 - lambda は path のステップとしてのみ現れる。値として保持・受け渡しはできない。
 - 呼び出しの引数は value_or_call のみ（入れ子呼び出し可）。名前付き引数はない。
+- `invariant` は space または mapping の `properties` ブロック内で property 定義と混在できる。
+  判別規則: `invariant` の直後が識別子かつその次が `(` なら predicate 形（引数0でも `()` 必須）、
+  それ以外は comparison 形として `value_or_call`・比較演算子（`<` / `>` / `=`）・`value_or_call` の順に読む。
+  既知の制限として、comparison の左辺に裸の呼び出し（例: `fst(p) > 0`）を書くと predicate 形として読まれる。
 
 ## 3. 型
 
@@ -155,6 +162,15 @@ value_or_call      ::= identifier ('(' (value_or_call (',' value_or_call)*)? ')'
 5. **警告**: 波動関数の崩壊（EFFECT: Collapse_Wavefunction、すなわち Measurement）を
    含む path では警告を出す。エラーにはならない。
 6. 空の path はエラー。
+7. **`invariant` の整形性検証（SemanticAnalyzer）**:
+   - predicate 形は組み込み2種のみ許可する（未知 predicate は `SemanticError`）:
+     - `preserves_euler_characteristic()`: 引数ゼロ必須（静的検証専用）。
+     - `monotonic(<name>)` / `monotonic(<name>, <field>)`: 引数1〜2個。第1引数は裸の識別子、第2引数は Position フィールド名（`line` / `column` / `offset` のいずれか）。
+   - comparison 形は静的には追加検証しない（被演算子の名前解決は実行時）。
+8. **IR 上の静的検証（`src/verify.py` / `topos.py verify`）**:
+   - AST → IR 変換後の `IRProgram` と stdlib シンボル表から独立して動作する静的検証層。
+   - `SemanticAnalyzer.analyze_path` の鏡像規則（型連鎖・射影・`pair`・型名ステップの Euler 特性保存・`init` の χ/向き付け可能性/基本群保存・空 path・終点検証）を IR 上で実行し、遷移ごとの問題を列挙する。
+   - 宣言された `preserves_euler_characteristic()` について、space 宣言時はその space の全名前付き遷移、mapping 宣言時はその遷移の `input_type` と `output_type` の Euler 特性（χ）を比較し、両方判明し異なれば違反を報告する（片方でも不明ならスキップ）。
 
 ## 5. 動的意味論（Interpreter）
 
@@ -222,6 +238,20 @@ lambda のパラメータには値は束縛されない（宣言のみ）。
 - 外部遷移の呼び出しは §5.4。
 - 未定義名の呼び出しは名前そのものを返す。未定義の識別子は名前そのものが値になる。
 
+### 5.6 実行時アサーション（`invariant`）
+
+実行時検査の対象は comparison 形と `monotonic` である（`preserves_euler_characteristic` は静的専用で実行時は何もしない）。Interpreter と生成 C99（`src/codegen.py` + `src/runtime/topos_runtime.h`）の双方で同一規則を適用する。
+
+- **検査点**:
+  - space の invariant: (a) その space の properties 初期化完了直後。(b) 任意の mapping 実行完了直後（ローカルスコープの pop 後、初期化済み全 space 分を再評価）。
+  - mapping の invariant: (c) その mapping のローカル properties 初期化直後。(d) その mapping の path 実行完了直後（scope pop の前）。ただし、再帰呼び出しの巻き戻し時に古いフレームのローカル値を比較してしまうのを避けるため、mapping 自身のローカル束縛（引数・ローカル property）を対象とする `monotonic` は (c) のみで評価する。
+  - 成功時は何も出力しない（既存トレースを不変に保つ）。
+- **評価規則**:
+  - comparison: 左右を §5.5 と同じ規則で評価する。両辺が数値強制可能（数値または数値文字列、`Boolean` 除く）なら数値として `<` / `>` / `=` を比較する。数値強制できない場合、`=` は評価値同士の等価（`QuantumState` は文字列表現で比較）、`<` / `>` は評価エラー＝違反扱い（fail-closed）とする。
+  - `monotonic(name)` / `monotonic(name, field)`: 変数を解決し（第2引数がある場合は Position の該当フィールドを取り出し）数値化する（未解決・非辞書・フィールド欠如・非数値は評価エラー＝違反扱い）。宣言ノードごとに前回値を保持し、初回評価は基準値の確立のみで違反にならず、2回目以降に `現在値 < 前回値` なら違反とする（前回値は評価ごとに更新）。
+- **違反時の挙動**:
+  - `[Invariant] Violation: <正規形> at <line>:<column>` で始まるメッセージを出し、Interpreter は `RuntimeError` 送出（`topos.py run` 終了コード 1）、生成 C は `stderr` へ出力して終了コード 1 で終了する。
+
 ## 6. 拡張（核の外）
 
 次は核に含まれない。仕様書に記述があっても、凍結された核の保証対象ではない。
@@ -229,8 +259,7 @@ lambda のパラメータには値は束縛されない（宣言のみ）。
 - `shape` 定義（予約語のみ。構文・意味論とも未実装）
 - 予約語 `quantum` / `topology` / `transform` / `verify` を使う構文
 - `Observable<T>`、`Collection<T>`、依存型、型推論、部分型
-- 保存性質の宣言構文 `invariant`（第5段で導入予定。それまで性質の保存は
-  §4 の Euler 特性等の組み込み検証のみ）
+- 保存性質の一般体系（`invariant` の最小形——`preserves_euler_characteristic()`・`monotonic`・comparison——は第5段で導入済み。それ以外の性質体系・任意述語・量化子等は拡張のまま）
 - 量子ゲート・ユニタリ変換の体系（核にあるのは Qubit と Measurement のみ）
 - 圏論の高度な構成（Functor、自然変換等は stdlib の名前としてのみ存在）
 - 自己ホスティング（Phase 8）、TQFT（Phase 9）

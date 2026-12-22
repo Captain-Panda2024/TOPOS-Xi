@@ -1,0 +1,27 @@
+space Count {
+    mapping wrap(x: String) {
+        path {
+            x
+        }
+    }
+
+    mapping countdown(k: String) {
+        properties {
+            seen: String = wrap(k)
+            invariant monotonic(seen)
+        }
+        path {
+            match(k) {
+                "3" -> { path { countdown("2") } }
+                "2" -> { path { countdown("1") } }
+                "1" -> { path { end } }
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            countdown("3")
+        }
+    }
+}

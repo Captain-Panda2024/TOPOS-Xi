@@ -16,7 +16,7 @@ try:
     from .lexer import Lexer, Token, TokenType
     from .parser import Parser
     from .ast_nodes import (
-        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        ASTNode, TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
         ast_to_jsonable,
     )
@@ -24,7 +24,7 @@ except ImportError:  # direct module import (tests add src/ to sys.path)
     from lexer import Lexer, Token, TokenType
     from parser import Parser
     from ast_nodes import (
-        ASTNode, TypeExpr, PropertyDef, Parameter, MappingCall,
+        ASTNode, TypeExpr, PropertyDef, InvariantDecl, Parameter, MappingCall,
         LambdaMapping, MatchCase, MatchExpr, MappingDef, SpaceDef,
         ast_to_jsonable,
     )
@@ -123,7 +123,44 @@ class SemanticAnalyzer:
         self.symbol_table[node.name] = {'type': 'Space', 'properties': {}}
         for prop in node.properties:
             self.visit_PropertyDef(prop, space_name=node.name)
+        for inv in node.invariants:
+            self.visit_InvariantDecl(inv)
         for member in node.members: self.visit(member)
+
+    def visit_InvariantDecl(self, node: InvariantDecl):
+        if node.predicate is None:
+            return
+        if node.predicate == 'preserves_euler_characteristic':
+            if len(node.args) != 0:
+                raise SemanticError(
+                    f"Invariant Error at {node.line}:{node.column}: "
+                    f"'preserves_euler_characteristic' takes no arguments, got {len(node.args)}"
+                )
+            return
+        if node.predicate == 'monotonic':
+            if not (1 <= len(node.args) <= 2):
+                raise SemanticError(
+                    f"Invariant Error at {node.line}:{node.column}: "
+                    f"'monotonic' requires 1 or 2 arguments, got {len(node.args)}"
+                )
+            arg0 = node.args[0]
+            if not isinstance(arg0, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', arg0):
+                raise SemanticError(
+                    f"Invariant Error at {node.line}:{node.column}: "
+                    f"'monotonic' first argument must be an identifier, got {arg0!r}"
+                )
+            if len(node.args) == 2:
+                arg1 = node.args[1]
+                if not isinstance(arg1, str) or arg1 not in ('line', 'column', 'offset'):
+                    raise SemanticError(
+                        f"Invariant Error at {node.line}:{node.column}: "
+                        f"'monotonic' field must be one of line/column/offset, got {arg1!r}"
+                    )
+            return
+        raise SemanticError(
+            f"Invariant Error at {node.line}:{node.column}: "
+            f"Unknown invariant predicate '{node.predicate}'"
+        )
 
     def visit_PropertyDef(self, node: PropertyDef, space_name: str):
         print(f"  [Property] {node.name}: {node.type}")
@@ -140,6 +177,7 @@ class SemanticAnalyzer:
             'source': node.source, 'target': node.target
         }
         for prop in node.properties: self.visit_PropertyDef(prop, space_name=node.name)
+        for inv in node.invariants: self.visit_InvariantDecl(inv)
         scope = {p.name: p.type for p in node.params} if node.params else {}
         self.analyze_path(node.name, node.path, node.source, node.target, scope)
 
@@ -313,6 +351,98 @@ class Pair:
 class Interpreter:
     def __init__(self, symbol_table: Dict[str, Any]):
         self.symbol_table, self.runtime_state, self.mappings, self.max_depth, self.scope_stack = symbol_table, {}, {}, 10, [{}]
+        self._monotonic_prev: Dict[int, float] = {}
+
+    @staticmethod
+    def _try_float(val: Any) -> Optional[float]:
+        if isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            try:
+                return float(val)
+            except ValueError:
+                return None
+        return None
+
+    def _check_invariant(self, inv: InvariantDecl):
+        if inv.predicate == 'preserves_euler_characteristic':
+            return
+        if inv.predicate == 'monotonic':
+            target_name = inv.args[0]
+            val = self._resolve_var(target_name)
+            if val is None:
+                raise RuntimeError(
+                    f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column} "
+                    f"(evaluation error: unresolved variable '{target_name}')"
+                )
+            if len(inv.args) == 2:
+                field_name = inv.args[1]
+                if not isinstance(val, dict) or field_name not in val:
+                    raise RuntimeError(
+                        f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column} "
+                        f"(evaluation error: missing field '{field_name}' on '{target_name}')"
+                    )
+                val = val[field_name]
+            cur = self._try_float(val)
+            if cur is None or math.isnan(cur):
+                raise RuntimeError(
+                    f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column} "
+                    f"(evaluation error: non-numeric value {val!r})"
+                )
+            key = id(inv)
+            if key not in self._monotonic_prev:
+                self._monotonic_prev[key] = cur
+                return
+            prev = self._monotonic_prev[key]
+            self._monotonic_prev[key] = cur
+            if cur < prev:
+                raise RuntimeError(
+                    f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column} "
+                    f"({cur} < {prev})"
+                )
+            return
+        if inv.predicate is None:
+            lv = self._evaluate_arg(inv.left)
+            rv = self._evaluate_arg(inv.right)
+            lf = self._try_float(lv)
+            rf = self._try_float(rv)
+            if lf is not None and rf is not None:
+                if inv.op == '<':
+                    ok = (lf < rf)
+                elif inv.op == '>':
+                    ok = (lf > rf)
+                elif inv.op == '=':
+                    ok = (lf == rf)
+                else:
+                    ok = False
+                if not ok:
+                    raise RuntimeError(
+                        f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column}"
+                    )
+                return
+            if inv.op == '=':
+                lv_cmp = str(lv) if isinstance(lv, QuantumState) else lv
+                rv_cmp = str(rv) if isinstance(rv, QuantumState) else rv
+                if lv_cmp != rv_cmp:
+                    raise RuntimeError(
+                        f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column}"
+                    )
+                return
+            raise RuntimeError(
+                f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column} "
+                f"(evaluation error: non-numeric operand for '{inv.op}')"
+            )
+
+    def _check_invariants(self, invariants: List[InvariantDecl], skip_local_monotonic: Optional[set] = None):
+        for inv in invariants:
+            if (skip_local_monotonic is not None
+                    and inv.predicate == 'monotonic'
+                    and inv.args
+                    and inv.args[0] in skip_local_monotonic):
+                continue
+            self._check_invariant(inv)
     def run(self, ast: List[ASTNode], entry_point: str = 'main'):
         print("\n--- 4. Execution (Runtime) ---")
         for node in ast:
@@ -394,8 +524,10 @@ class Interpreter:
         return arg
     def execute_SpaceDef(self, node: SpaceDef):
         print(f"[Run] Entering Space: {node.name}")
-        self.runtime_state[node.name] = {'properties': {}}
+        self.runtime_state[node.name] = {'properties': {}, 'invariants': []}
         for prop in node.properties: self.runtime_state[node.name]['properties'][prop.name] = self.execute(prop)
+        self.runtime_state[node.name]['invariants'] = list(node.invariants)
+        self._check_invariants(node.invariants)
         for member in node.members:
             if not isinstance(member, MappingDef): self.execute(member)
     def execute_PropertyDef(self, node: PropertyDef):
@@ -423,8 +555,13 @@ class Interpreter:
                 if i < len(args): ns[p.name] = args[i]
         self.scope_stack.append(ns)
         for prop in node.properties: ns[prop.name] = self.execute(prop)
+        self._check_invariants(node.invariants)
         res = self.execute_path(node.path, depth, args[0] if args else None)
+        local_names = {p.name for p in node.params} | {prop.name for prop in node.properties}
+        self._check_invariants(node.invariants, skip_local_monotonic=local_names)
         self.scope_stack.pop()
+        for sd in self.runtime_state.values():
+            self._check_invariants(sd.get('invariants', ()))
         return res
     def execute_path(self, path: List[Any], depth: int, cv: Any = None):
         ind = "  " * (depth + 1)

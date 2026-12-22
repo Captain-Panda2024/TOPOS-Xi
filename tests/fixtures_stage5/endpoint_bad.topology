@@ -1,0 +1,7 @@
+space Ends {
+    mapping m(): Sphere -> Sphere {
+        path {
+            Sphere -> Sphere2D
+        }
+    }
+}
