@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 import sys
 import os
+import io
 import json
 import argparse
+import contextlib
 from src.compiler import Lexer, Parser, SemanticAnalyzer, Interpreter, SemanticError
 from src.ir import ast_to_ir, ir_to_jsonable, collect_unresolved
+from src.codegen import ir_to_c
 
 def main():
     parser = argparse.ArgumentParser(description="TOPOS-Xi Command Line Interface")
-    parser.add_argument("command", choices=["check", "run", "ir"], help="Command to execute")
+    parser.add_argument("command", choices=["check", "run", "ir", "c"], help="Command to execute")
     parser.add_argument("file", help="Path to the .topology file")
     
     args = parser.parse_args()
@@ -17,11 +20,11 @@ def main():
         with open(args.file, 'r') as f:
             code = f.read()
     except FileNotFoundError:
-        err_stream = sys.stderr if args.command == "ir" else sys.stdout
+        err_stream = sys.stderr if args.command in ("ir", "c") else sys.stdout
         print(f"Error: File '{args.file}' not found.", file=err_stream)
         sys.exit(1)
 
-    if args.command != "ir":
+    if args.command not in ("ir", "c"):
         print(f"--- Processing {args.file} ---")
     
     # 1. Lexing
@@ -29,7 +32,7 @@ def main():
     try:
         tokens = lexer.tokenize()
     except SyntaxError as e:
-        err_stream = sys.stderr if args.command == "ir" else sys.stdout
+        err_stream = sys.stderr if args.command in ("ir", "c") else sys.stdout
         print(f"Syntax Error during Lexing: {e}", file=err_stream)
         sys.exit(1)
 
@@ -38,7 +41,7 @@ def main():
     try:
         ast = parser_obj.parse_program()
     except SyntaxError as e:
-        err_stream = sys.stderr if args.command == "ir" else sys.stdout
+        err_stream = sys.stderr if args.command in ("ir", "c") else sys.stdout
         print(f"Syntax Error during Parsing: {e}", file=err_stream)
         sys.exit(1)
 
@@ -54,6 +57,18 @@ def main():
 
     # 3. Semantic Analysis
     stdlib_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'stdlib')
+    if args.command == "c":
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                analyzer = SemanticAnalyzer(stdlib_path=stdlib_path)
+                analyzer.visit_list(ast)
+        except SemanticError as e:
+            print(f"[FAILURE] Semantic Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        ir_program = ast_to_ir(ast)
+        sys.stdout.write(ir_to_c(ir_program))
+        return
+
     analyzer = SemanticAnalyzer(stdlib_path=stdlib_path)
     try:
         analyzer.visit_list(ast)
