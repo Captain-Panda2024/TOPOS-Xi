@@ -11,6 +11,7 @@ space MatchTest {
             Measurement -> match (q) {
                 "0" -> { path { step_a } }
                 "1" -> { path { step_b } }
+                _ -> { path { end } }
             } -> end
         }
     }

@@ -269,15 +269,15 @@ space World {
         py_rt = _extract_runtime(p_run.stdout)
 
         # Trace explicitly records which property changed from what to what
-        assert "[Update] World.day: 0.0 -> 1.0" in py_rt, py_rt
+        assert "[Update] World.day: 0 -> 1" in py_rt, py_rt
         assert "[Update] World.weather: sunny -> rain" in py_rt, py_rt
         assert "[Update] World.active: True -> False" in py_rt, py_rt
-        assert "[Update] World.Hero.hp: 10.0 -> 6.0" in py_rt, py_rt
+        assert "[Update] World.Hero.hp: 10 -> 6" in py_rt, py_rt
         assert "[Update] World.Hero.mood: calm -> hurt" in py_rt, py_rt
         assert "[Update] World.Hero.bag: (sword, shield) -> (broken, shield)" in py_rt, py_rt
         assert "[Update] World.Hero.mood: hurt -> brave" in py_rt, py_rt
         # Final reflected values after all mutations
-        assert "((1.0, (rain, False)), (6.0, (brave, (broken, shield))))" in py_rt, py_rt
+        assert "((1, (rain, False)), (6, (brave, (broken, shield))))" in py_rt, py_rt
 
         # C99 byte-for-byte parity
         p_c = _run_cli("c", src, wd, "basic.topology")
@@ -433,7 +433,7 @@ space World {
         Interpreter({}).run(ast)
     py_out = buf.getvalue()
     assert "[Update]" not in py_out, f"Cross-container write should not update:\n{py_out}"
-    assert "-> Step: balance (out: 100.0)" in py_out, py_out
+    assert "-> Step: balance (out: 100)" in py_out, py_out
 
     gcc_path = shutil.which("gcc")
     assert gcc_path is not None
@@ -442,7 +442,7 @@ space World {
         c_run = _compile_and_run_c(gcc_path, c_src, Path(tmp), "bypass_write")
         assert c_run.returncode == 0, c_run.stderr
         assert "[Update]" not in c_run.stdout, c_run.stdout
-        assert "-> Step: balance (out: 100.0)" in c_run.stdout, c_run.stdout
+        assert "-> Step: balance (out: 100)" in c_run.stdout, c_run.stdout
         assert c_run.stdout == py_out
 
 
@@ -745,9 +745,9 @@ space Pipeline {
         assert p_run.returncode == 0, p_run.stdout + p_run.stderr
         py_rt = _extract_runtime(p_run.stdout)
         # Verify cv passed unchanged through update steps
-        assert "-> Step: calls := 2.0 (out: hello)" in py_rt, py_rt
-        assert "-> Step: calls := 3.0 (out: (LEFT, RIGHT))" in py_rt, py_rt
-        assert "(TOKEN(TAG: hello), (LEFT, (3.0, hello)))" in py_rt, py_rt
+        assert "-> Step: calls := 2 (out: hello)" in py_rt, py_rt
+        assert "-> Step: calls := 3 (out: (LEFT, RIGHT))" in py_rt, py_rt
+        assert "(TOKEN(TAG: hello), (LEFT, (3, hello)))" in py_rt, py_rt
 
         p_c = _run_cli("c", src_flow, wd, "flow.topology")
         assert p_c.returncode == 0 and p_c.stderr == ""

@@ -289,11 +289,11 @@ static inline void topos_format_double(ToposBuf *b, double x) {
         topos_buf_append(b, x < 0 ? "-inf" : "inf");
         return;
     }
+    if (x == 0.0) {
+        x = 0.0;
+    }
     snprintf(tmp, sizeof(tmp), "%.15g", x);
     topos_buf_append(b, tmp);
-    if (!strchr(tmp, '.') && !strchr(tmp, 'e') && !strchr(tmp, 'E')) {
-        topos_buf_append(b, ".0");
-    }
 }
 
 static inline void topos_format_repr_str(ToposBuf *b, const char *s) {
@@ -631,6 +631,8 @@ static inline ToposValue topos_resolve_var(ToposRuntime *rt, const char *name) {
 static inline ToposValue topos_eval_ident_or_lit(ToposRuntime *rt, const char *s) {
     ToposValue v = topos_resolve_var(rt, s);
     if (v.kind != TOPOS_NONE) return v;
+    if (strcmp(s, "true") == 0) return topos_bool(1);
+    if (strcmp(s, "false") == 0) return topos_bool(0);
     return topos_str(rt, s);
 }
 
@@ -834,6 +836,14 @@ static inline ToposValue topos_ext_advance_pos(ToposRuntime *rt, const ToposValu
     return topos_int(0);
 }
 
+static inline const char *topos_match_val_to_cstr(ToposRuntime *rt, ToposValue val) {
+    if (val.kind == TOPOS_BOOL) {
+        return val.as.boolean ? "true" : "false";
+    }
+    const char *raw = topos_value_to_cstr(rt, val);
+    return topos_strip_dquotes(rt, raw);
+}
+
 static inline const char *topos_match_resolve(ToposRuntime *rt, const char *target, ToposValue cv) {
     ToposValue val = topos_resolve_var(rt, target);
     if (val.kind == TOPOS_NONE) {
@@ -843,8 +853,7 @@ static inline const char *topos_match_resolve(ToposRuntime *rt, const char *targ
             val = cv.as.pair->right;
         }
     }
-    const char *raw = topos_value_to_cstr(rt, val);
-    return topos_strip_dquotes(rt, raw);
+    return topos_match_val_to_cstr(rt, val);
 }
 
 static inline int topos_match_select(const char *tv, const char *const *patterns, int count) {
@@ -886,6 +895,74 @@ static inline int topos_inv_to_double(ToposValue v, double *out) {
     return 1;
 }
 
+static inline double topos_num_operand(ToposValue v, const char *op, int line, int col) {
+    double d = 0.0;
+    if (!topos_inv_to_double(v, &d)) {
+        fflush(stdout);
+        fprintf(
+            stderr,
+            "RuntimeError: [Numeric] Evaluation Error: non-numeric operand for '%s' at %d:%d\n",
+            op, line, col
+        );
+        exit(1);
+    }
+    return d;
+}
+
+static inline ToposValue topos_num_binop(ToposValue lv, char op, ToposValue rv, int line, int col) {
+    char op_s[2];
+    op_s[0] = op;
+    op_s[1] = '\0';
+    double lf = topos_num_operand(lv, op_s, line, col);
+    double rf = topos_num_operand(rv, op_s, line, col);
+    double res = 0.0;
+    if (op == '+') {
+        res = lf + rf;
+    } else if (op == '-') {
+        res = lf - rf;
+    } else if (op == '*') {
+        res = lf * rf;
+    } else if (op == '/') {
+        if (rf == 0.0) {
+            fflush(stdout);
+            fprintf(stderr, "RuntimeError: [Numeric] Division by zero at %d:%d\n", line, col);
+            exit(1);
+        }
+        res = lf / rf;
+    }
+    if (!isfinite(res)) {
+        fflush(stdout);
+        fprintf(
+            stderr,
+            "RuntimeError: [Numeric] Arithmetic overflow (non-finite result) at %d:%d\n",
+            line, col
+        );
+        exit(1);
+    }
+    if (res == 0.0) {
+        res = 0.0;
+    }
+    return topos_number(res);
+}
+
+static inline ToposValue topos_num_neg(ToposValue v, int line, int col) {
+    double d = topos_num_operand(v, "-", line, col);
+    double res = -d;
+    if (!isfinite(res)) {
+        fflush(stdout);
+        fprintf(
+            stderr,
+            "RuntimeError: [Numeric] Arithmetic overflow (non-finite result) at %d:%d\n",
+            line, col
+        );
+        exit(1);
+    }
+    if (res == 0.0) {
+        res = 0.0;
+    }
+    return topos_number(res);
+}
+
 static inline int topos_inv_value_eq(ToposRuntime *rt, ToposValue a, ToposValue b) {
     if (a.kind == TOPOS_QUBIT) {
         a = topos_str(rt, topos_value_to_cstr(rt, a));
@@ -919,10 +996,55 @@ static inline int topos_inv_value_eq(ToposRuntime *rt, ToposValue a, ToposValue 
     }
 }
 
+static inline ToposValue topos_cmp_op(
+    ToposRuntime *rt,
+    ToposValue lv,
+    const char *op,
+    ToposValue rv,
+    int line,
+    int col
+) {
+    double lf = 0.0, rf = 0.0;
+    int lok = topos_inv_to_double(lv, &lf);
+    int rok = topos_inv_to_double(rv, &rf);
+    if (strcmp(op, "<") == 0 || strcmp(op, ">") == 0
+        || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0) {
+        if (!lok || !rok) {
+            fflush(stdout);
+            fprintf(
+                stderr,
+                "RuntimeError: [Comparison] Evaluation Error: non-numeric operand for '%s' at %d:%d\n",
+                op, line, col
+            );
+            exit(1);
+        }
+        if (strcmp(op, "<") == 0) return topos_bool(lf < rf);
+        if (strcmp(op, ">") == 0) return topos_bool(lf > rf);
+        if (strcmp(op, "<=") == 0) return topos_bool(lf <= rf);
+        return topos_bool(lf >= rf);
+    }
+    if (strcmp(op, "=") == 0 || strcmp(op, "!=") == 0) {
+        int eq;
+        if (lok && rok) {
+            eq = (lf == rf);
+        } else {
+            eq = topos_inv_value_eq(rt, lv, rv);
+        }
+        return topos_bool(strcmp(op, "=") == 0 ? eq : !eq);
+    }
+    fflush(stdout);
+    fprintf(
+        stderr,
+        "RuntimeError: [Comparison] Unknown operator '%s' at %d:%d\n",
+        op, line, col
+    );
+    exit(1);
+}
+
 static inline void topos_inv_check_cmp(
     ToposRuntime *rt,
     ToposValue lv,
-    char op,
+    const char *op,
     ToposValue rv,
     const char *text,
     int line,
@@ -933,16 +1055,25 @@ static inline void topos_inv_check_cmp(
     int rok = topos_inv_to_double(rv, &rf);
     if (lok && rok) {
         int ok = 0;
-        if (op == '<') ok = (lf < rf);
-        else if (op == '>') ok = (lf > rf);
-        else if (op == '=') ok = (lf == rf);
+        if (strcmp(op, "<") == 0) ok = (lf < rf);
+        else if (strcmp(op, ">") == 0) ok = (lf > rf);
+        else if (strcmp(op, "=") == 0) ok = (lf == rf);
+        else if (strcmp(op, "<=") == 0) ok = (lf <= rf);
+        else if (strcmp(op, ">=") == 0) ok = (lf >= rf);
+        else if (strcmp(op, "!=") == 0) ok = (lf != rf);
         if (!ok) {
             topos_inv_fail(text, line, col, NULL);
         }
         return;
     }
-    if (op == '=') {
+    if (strcmp(op, "=") == 0) {
         if (!topos_inv_value_eq(rt, lv, rv)) {
+            topos_inv_fail(text, line, col, NULL);
+        }
+        return;
+    }
+    if (strcmp(op, "!=") == 0) {
+        if (topos_inv_value_eq(rt, lv, rv)) {
             topos_inv_fail(text, line, col, NULL);
         }
         return;

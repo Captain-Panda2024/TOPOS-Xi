@@ -17,12 +17,15 @@ try:
     from .ir import (
         Branch,
         Call,
+        IRBinaryExpr,
+        IRComparisonExpr,
         IRInvariant,
         IRNamedArg,
         IRNode,
         IRProgram,
         IRShape,
         IRSpace,
+        IRUnaryExpr,
         IRUnknown,
         StateDecl,
         StateUpdate,
@@ -34,12 +37,15 @@ except ImportError:  # direct module import (tests add src/ to sys.path)
     from ir import (
         Branch,
         Call,
+        IRBinaryExpr,
+        IRComparisonExpr,
         IRInvariant,
         IRNamedArg,
         IRNode,
         IRProgram,
         IRShape,
         IRSpace,
+        IRUnaryExpr,
         IRUnknown,
         StateDecl,
         StateUpdate,
@@ -58,11 +64,15 @@ BUILTIN_VALUE_NAMES = frozenset({
 })
 
 DYNAMIC_OP_NAMES = frozenset({
-    "spawn", "despawn", "count_of", "instances_of", "for_each",
+    "spawn", "despawn", "count_of", "instances_of", "for_each", "select_one",
 })
 
 BUILTIN_TYPE_NAMES = frozenset({
     "Boolean", "Number", "String", "Topology", "Quantum",
+})
+
+SCALAR_TYPE_NAMES = frozenset({
+    "Boolean", "Number", "String",
 })
 
 
@@ -745,6 +755,7 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
         col: int,
         has_call_args: bool = False,
         current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
     ) -> Tuple[str, Any]:
         """Resolve a name strictly in (local_scope, current_mapping, current_container) or via qualified name."""
         if isinstance(name, LiteralStr) or not isinstance(name, str):
@@ -869,6 +880,32 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
 
         if name in BUILTIN_VALUE_NAMES:
             return ("Builtin", name)
+
+        if predicate_species is not None:
+            sp_mem = container_members.get(predicate_species, {}).get(name)
+            if sp_mem is not None and sp_mem[0] == "Property":
+                in_caller_local = name in local_scope
+                in_caller_inner = bool(
+                    current_mapping and name in mapping_inner_members.get(current_mapping, {})
+                )
+                in_caller_container = bool(
+                    current_container and name in container_members.get(current_container, {})
+                )
+                if in_caller_local or in_caller_inner or in_caller_container:
+                    add_issue(
+                        f"Name Collision in '{context_name}': Predicate name '{name}' is ambiguous between property of '{predicate_species}' and caller scope (rename caller binding or use qualified name)",
+                        line,
+                        col,
+                    )
+                    return ("Error", None)
+                if has_call_args:
+                    add_issue(
+                        f"Call Error in '{context_name}': Cannot call property '{name}' of dynamic shape '{predicate_species}' as a mapping",
+                        line,
+                        col,
+                    )
+                    return ("Error", None)
+                return ("SpeciesProp", sp_mem[1])
 
         if name in local_scope:
             if has_call_args:
@@ -998,6 +1035,10 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
         strict_literals: bool = False,
     ) -> None:
         tn = target_type.name
+        if tn == "Unknown":
+            # Declared-unknown / unannotated target type: nothing declared
+            # to check against (statically undeterminable value type).
+            return
         if tn == "Boolean":
             if isinstance(val, LiteralStr):
                 add_issue(
@@ -1098,10 +1139,15 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             )
         for arg, param in zip(args, tr_ref.params):
             norm_pt = normalize_vtype(_parse_type_str(param.type), tr_owner)
-            if norm_pt is not None and (strict_arity or norm_pt.name in ("Ref", "List")):
+            if norm_pt is not None:
+                # Static argument type checking (TYPECHECK_SPEC §1): every
+                # explicit argument at every call site, uniformly inside and
+                # outside boundary shapes; literal strictness matches the
+                # typed input-point call-site check.
                 check_value_compat(
                     arg, norm_pt, scope, current_container, current_mapping,
                     context_name, line, col, label=f"parameter '{param.name}' of '{tr_qn}'",
+                    strict_literals=True,
                 )
 
     def resolve_for_each_target(
@@ -1328,9 +1374,9 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 )
             return None
         if call.name == "count_of":
-            if len(call.args) != 1:
+            if not (1 <= len(call.args) <= 2):
                 add_issue(
-                    f"Dynamic Error in '{context_name}': 'count_of' requires exactly 1 dynamic shape argument, got {len(call.args)}",
+                    f"Dynamic Error in '{context_name}': 'count_of' requires 1 or 2 arguments (species, optional comparison predicate), got {len(call.args)}",
                     line,
                     col,
                 )
@@ -1338,7 +1384,46 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             sp_q = resolve_dynamic_species_arg(
                 call.args[0], current_container, context_name, line, col, "count_of"
             )
+            if sp_q is not None and len(call.args) == 2:
+                pred = call.args[1]
+                if not isinstance(pred, IRComparisonExpr):
+                    add_issue(
+                        f"Dynamic Error in '{context_name}': 'count_of' second argument must be a comparison predicate ('<', '>', '=')",
+                        line,
+                        col,
+                    )
+                else:
+                    check_comparison_expr(
+                        pred, current_container, local_scope, context_name,
+                        current_mapping=current_mapping, predicate_species=sp_q,
+                    )
             return _VType("Number") if sp_q is not None else None
+        if call.name == "select_one":
+            if len(call.args) != 2:
+                add_issue(
+                    f"Dynamic Error in '{context_name}': 'select_one' requires exactly 2 arguments (species, comparison predicate), got {len(call.args)}",
+                    line,
+                    col,
+                )
+                return None
+            sp_q = resolve_dynamic_species_arg(
+                call.args[0], current_container, context_name, line, col, "select_one"
+            )
+            if sp_q is None:
+                return None
+            pred = call.args[1]
+            if not isinstance(pred, IRComparisonExpr):
+                add_issue(
+                    f"Dynamic Error in '{context_name}': 'select_one' second argument must be a comparison predicate ('<', '>', '=')",
+                    line,
+                    col,
+                )
+                return None
+            check_comparison_expr(
+                pred, current_container, local_scope, context_name,
+                current_mapping=current_mapping, predicate_species=sp_q,
+            )
+            return _VType("Ref", [_VType(sp_q)])
         if call.name == "instances_of":
             if current_mapping is None:
                 add_issue(
@@ -1454,6 +1539,144 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             return None
         return None
 
+    def check_numeric_operand(
+        operand: Any,
+        op: str,
+        scope: Dict[str, _VType],
+        current_container: Optional[str],
+        current_mapping: Optional[str],
+        context_name: str,
+        line: int,
+        col: int,
+        predicate_species: Optional[str] = None,
+        op_kind: str = "Arithmetic",
+    ) -> None:
+        if isinstance(operand, StringLitStr):
+            add_issue(
+                f"Type Mismatch in '{context_name}': {op_kind} operator '{op}' requires Number operand, got String '{operand}'",
+                line,
+                col,
+            )
+            return
+        if isinstance(operand, NumberLitStr):
+            return
+        if isinstance(operand, LiteralStr):
+            try:
+                float(operand)
+            except (ValueError, TypeError):
+                add_issue(
+                    f"Type Mismatch in '{context_name}': {op_kind} operator '{op}' requires Number operand, got '{operand}'",
+                    line,
+                    col,
+                )
+            return
+        vt = infer_type(
+            operand, scope, current_container, current_mapping, predicate_species=predicate_species
+        )
+        if vt.name not in ("Number", "Unknown"):
+            add_issue(
+                f"Type Mismatch in '{context_name}': {op_kind} operator '{op}' requires Number operand, got {vt}",
+                line,
+                col,
+            )
+
+    def check_comparison_expr(
+        expr: IRComparisonExpr,
+        current_container: Optional[str],
+        local_scope: Dict[str, _VType],
+        context_name: str,
+        current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
+    ) -> None:
+        e_line = expr.line
+        e_col = expr.column
+        validate_expr(
+            expr.left, current_container, local_scope, context_name,
+            e_line, e_col, current_mapping=current_mapping,
+            in_path=False, predicate_species=predicate_species,
+        )
+        validate_expr(
+            expr.right, current_container, local_scope, context_name,
+            e_line, e_col, current_mapping=current_mapping,
+            in_path=False, predicate_species=predicate_species,
+        )
+        if expr.op in ("<", ">", "<=", ">="):
+            check_numeric_operand(
+                expr.left, expr.op, local_scope, current_container, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+                op_kind="Comparison",
+            )
+            check_numeric_operand(
+                expr.right, expr.op, local_scope, current_container, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+                op_kind="Comparison",
+            )
+        elif expr.op in ("=", "!="):
+            lt = infer_type(
+                expr.left, local_scope, current_container, current_mapping,
+                predicate_species=predicate_species,
+            )
+            rt = infer_type(
+                expr.right, local_scope, current_container, current_mapping,
+                predicate_species=predicate_species,
+            )
+            if lt.name != "Unknown" and rt.name != "Unknown" and not _is_equivalent(lt, rt, local_scope):
+                add_issue(
+                    f"Type Mismatch in '{context_name}': Cannot compare {lt} and {rt} with '{expr.op}'",
+                    e_line,
+                    e_col,
+                )
+
+    def check_unknown_usage(
+        uqname: str,
+        is_call: bool,
+        args: List[Any],
+        scope: Dict[str, _VType],
+        current_container: Optional[str],
+        current_mapping: Optional[str],
+        context_name: str,
+        line: int,
+        col: int,
+    ) -> None:
+        unk_node = qualified_unknowns.get(uqname)
+        if unk_node is None:
+            return
+        if is_call:
+            if len(unk_node.params) == 0:
+                if len(args) > 0:
+                    add_issue(
+                        f"Boundary Error in '{context_name}': Input point '{uqname}' declares no parameters and cannot accept undeclared argument(s)",
+                        line,
+                        col,
+                    )
+                return
+            if len(args) != len(unk_node.params):
+                add_issue(
+                    f"Call Error in '{context_name}': Input point '{uqname}' expects {len(unk_node.params)} argument(s), got {len(args)}",
+                    line,
+                    col,
+                )
+            for arg, param in zip(args, unk_node.params):
+                validate_expr(
+                    arg, current_container, scope, context_name, line, col,
+                    current_mapping=current_mapping, in_path=False,
+                )
+                pt = _parse_type_str(param.type)
+                if pt is not None:
+                    check_value_compat(
+                        arg, pt, scope, current_container, current_mapping,
+                        context_name, line, col,
+                        label=f"input parameter '{param.name}' of '{uqname}'",
+                        strict_literals=True,
+                    )
+        else:
+            if len(unk_node.params) > 0:
+                add_issue(
+                    f"Boundary Error in '{context_name}': Typed input point '{uqname}' requires {len(unk_node.params)} argument(s)",
+                    line,
+                    col,
+                )
+
     def validate_expr(
         expr: Any,
         current_container: Optional[str],
@@ -1463,8 +1686,50 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
         col: int,
         current_mapping: Optional[str] = None,
         in_path: bool = False,
+        predicate_species: Optional[str] = None,
     ) -> None:
         if expr is None or isinstance(expr, LiteralStr):
+            return
+        if isinstance(expr, IRComparisonExpr):
+            check_comparison_expr(
+                expr, current_container, local_scope, context_name,
+                current_mapping=current_mapping, predicate_species=predicate_species,
+            )
+            return
+        if isinstance(expr, IRBinaryExpr):
+            e_line = expr.line or line
+            e_col = expr.column or col
+            validate_expr(
+                expr.left, current_container, local_scope, context_name,
+                e_line, e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            validate_expr(
+                expr.right, current_container, local_scope, context_name,
+                e_line, e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            check_numeric_operand(
+                expr.left, expr.op, local_scope, current_container, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
+            check_numeric_operand(
+                expr.right, expr.op, local_scope, current_container, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
+            return
+        if isinstance(expr, IRUnaryExpr):
+            e_line = expr.line or line
+            e_col = expr.column or col
+            validate_expr(
+                expr.operand, current_container, local_scope, context_name,
+                e_line, e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            check_numeric_operand(
+                expr.operand, expr.op, local_scope, current_container, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
             return
         if isinstance(expr, IRNamedArg):
             add_issue(
@@ -1485,13 +1750,20 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             kind, resolved_obj = resolve_name(
                 expr.name, current_container, local_scope, context_name,
                 e_line, e_col, has_call_args=True,
-                current_mapping=current_mapping,
+                current_mapping=current_mapping, predicate_species=predicate_species,
             )
+            if kind == "Unknown":
+                check_unknown_usage(
+                    resolved_obj, True, expr.args, local_scope, current_container,
+                    current_mapping, context_name, e_line, e_col,
+                )
+                return
             for arg in expr.args:
                 validate_expr(
                     arg, current_container, local_scope, context_name,
                     e_line, e_col,
                     current_mapping=current_mapping, in_path=in_path,
+                    predicate_species=predicate_species,
                 )
             if kind in ("Mapping", "RefMapping"):
                 tr_owner, tr_ref = resolved_obj
@@ -1502,16 +1774,21 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 )
             return
         if isinstance(expr, str):
-            kind, _ = resolve_name(
+            kind, resolved_obj = resolve_name(
                 expr, current_container, local_scope, context_name,
                 line, col, has_call_args=False,
-                current_mapping=current_mapping,
+                current_mapping=current_mapping, predicate_species=predicate_species,
             )
             if kind == "RefMapping":
                 add_issue(
                     f"Call Error in '{context_name}': Reference mapping '{expr}' must be called with '()' in expression position",
                     line,
                     col,
+                )
+            elif kind == "Unknown":
+                check_unknown_usage(
+                    resolved_obj, False, [], local_scope, current_container,
+                    current_mapping, context_name, line, col,
                 )
 
     def validate_invariant(
@@ -1544,22 +1821,36 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
         scope: Dict[str, _VType],
         current_container: Optional[str],
         current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
     ) -> _VType:
+        if isinstance(val, IRComparisonExpr):
+            return _VType("Boolean")
+        if isinstance(val, (IRBinaryExpr, IRUnaryExpr)):
+            return _VType("Number")
         if isinstance(val, Call):
             if val.name == "pair" and len(val.args) == 2:
                 return _VType(
                     "*",
                     [
-                        infer_type(val.args[0], scope, current_container, current_mapping),
-                        infer_type(val.args[1], scope, current_container, current_mapping),
+                        infer_type(val.args[0], scope, current_container, current_mapping, predicate_species),
+                        infer_type(val.args[1], scope, current_container, current_mapping, predicate_species),
                     ],
                 )
             if val.name in ("fst", "snd") and len(val.args) == 1:
-                inner = infer_type(val.args[0], scope, current_container, current_mapping)
+                inner = infer_type(val.args[0], scope, current_container, current_mapping, predicate_species)
                 if inner.name == "*" and len(inner.params) == 2:
                     return inner.params[0] if val.name == "fst" else inner.params[1]
                 return _VType("Unknown")
             if val.name == "spawn" and len(val.args) >= 1 and isinstance(val.args[0], str) and not isinstance(val.args[0], LiteralStr):
+                arg0 = val.args[0]
+                if "." in arg0 and arg0 in dynamic_shapes:
+                    return _VType("Ref", [_VType(arg0)])
+                if "." not in arg0 and current_container:
+                    c_m = container_members.get(current_container, {})
+                    if arg0 in c_m and c_m[arg0][0] == "Species":
+                        return _VType("Ref", [_VType(f"{current_container}.{arg0}")])
+                return _VType("Unknown")
+            if val.name == "select_one" and len(val.args) == 2 and isinstance(val.args[0], str) and not isinstance(val.args[0], LiteralStr):
                 arg0 = val.args[0]
                 if "." in arg0 and arg0 in dynamic_shapes:
                     return _VType("Ref", [_VType(arg0)])
@@ -1577,7 +1868,7 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     if arg0 in c_m and c_m[arg0][0] == "Species":
                         return _VType("List", [_VType("Ref", [_VType(f"{current_container}.{arg0}")])])
                 return _VType("Unknown")
-            if val.name == "count_of" and len(val.args) == 1:
+            if val.name == "count_of" and 1 <= len(val.args) <= 2:
                 return _VType("Number")
             if val.name in ("despawn", "for_each"):
                 return _VType("Unknown")
@@ -1630,12 +1921,22 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     return _VType("String")
             if val in ("true", "false"):
                 return _VType("Boolean")
+            if "." not in val and predicate_species is not None:
+                sp_mem = container_members.get(predicate_species, {}).get(val)
+                if sp_mem is not None and sp_mem[0] == "Property":
+                    t = normalize_vtype(_parse_type_str(sp_mem[1].type), predicate_species)
+                    if t is not None:
+                        return t
             if "." in val and val in qualified_states:
                 owner, st = qualified_states[val]
                 if owner == current_container:
                     t = normalize_vtype(_parse_type_str(st.type), current_container)
                     if t is not None:
                         return t
+            if val in qualified_unknowns:
+                # A value coming from a declared unknown carries no
+                # statically determinable type (Axiom 8).
+                return _VType("Unknown")
             if val in scope:
                 return scope[val]
             c_mem = container_members.get(current_container, {}) if current_container else {}
@@ -1645,6 +1946,8 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     t = normalize_vtype(_parse_type_str(node.type), current_container)
                     if t is not None:
                         return t
+                if kind == "Unknown":
+                    return _VType("Unknown")
                 if kind == "Shape":
                     return _VType(f"{current_container}.{val}")
                 return _VType(val)
@@ -1876,11 +2179,18 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 continue
 
             if isinstance(step, Branch):
-                resolve_name(
-                    step.target, current_container, scope, context_name,
-                    step.line, step.column, has_call_args=False,
-                    current_mapping=current_mapping,
-                )
+                if isinstance(step.target, IRComparisonExpr):
+                    validate_expr(
+                        step.target, current_container, scope, context_name,
+                        step.target.line or step.line, step.target.column or step.column,
+                        current_mapping=current_mapping, in_path=False,
+                    )
+                else:
+                    resolve_name(
+                        step.target, current_container, scope, context_name,
+                        step.line, step.column, has_call_args=False,
+                        current_mapping=current_mapping,
+                    )
                 for case in step.cases:
                     verify_steps(
                         f"case {case.value}",
@@ -1897,11 +2207,33 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 cursor_type = None
                 continue
 
+            if isinstance(step, IRComparisonExpr):
+                validate_expr(
+                    step, current_container, scope, context_name,
+                    step.line, step.column,
+                    current_mapping=current_mapping, in_path=False,
+                )
+                cursor_type = _VType("Boolean")
+                continue
+
+            if isinstance(step, (IRBinaryExpr, IRUnaryExpr)):
+                validate_expr(
+                    step, current_container, scope, context_name,
+                    step.line, step.column,
+                    current_mapping=current_mapping, in_path=False,
+                )
+                cursor_type = _VType("Number")
+                continue
+
             if not isinstance(step, Call):
                 continue
 
             step_name = step.name
             is_explicit = step.explicit_call or bool(step.args)
+
+            if not is_explicit and isinstance(step_name, NumberLitStr):
+                cursor_type = _VType("Number")
+                continue
 
             if is_explicit and step_name in DYNAMIC_OP_NAMES:
                 dyn_t = check_dynamic_op_call(
@@ -1912,13 +2244,12 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     cursor_type = dyn_t
                 continue
 
-            for arg in step.args:
-                validate_expr(
-                    arg, current_container, scope, context_name, step.line, step.column,
-                    current_mapping=current_mapping, in_path=True,
-                )
-
             if step_name in ("fst", "snd"):
+                for arg in step.args:
+                    validate_expr(
+                        arg, current_container, scope, context_name, step.line, step.column,
+                        current_mapping=current_mapping, in_path=True,
+                    )
                 rc = (
                     scope[cursor_type.name]
                     if (cursor_type is not None and cursor_type.name in scope)
@@ -1935,6 +2266,11 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 continue
 
             if step_name == "pair":
+                for arg in step.args:
+                    validate_expr(
+                        arg, current_container, scope, context_name, step.line, step.column,
+                        current_mapping=current_mapping, in_path=True,
+                    )
                 if len(step.args) == 2:
                     cursor_type = _VType(
                         "*",
@@ -1962,6 +2298,20 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 current_mapping=current_mapping,
             )
 
+            if kind == "Unknown":
+                check_unknown_usage(
+                    resolved_obj, is_explicit, step.args, scope, current_container,
+                    current_mapping, context_name, step.line, step.column,
+                )
+                # Axiom 8: declared unknown preserves cursor_type unchanged
+                continue
+
+            for arg in step.args:
+                validate_expr(
+                    arg, current_container, scope, context_name, step.line, step.column,
+                    current_mapping=current_mapping, in_path=True,
+                )
+
             if is_explicit and kind in ("Mapping", "RefMapping"):
                 tr_owner, tr_ref = resolved_obj
                 check_call_args(
@@ -1969,10 +2319,6 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     current_mapping, context_name, step.line, step.column,
                     strict_arity=(kind == "RefMapping"),
                 )
-
-            if kind == "Unknown":
-                # Axiom 8: declared unknown preserves cursor_type unchanged
-                continue
 
             is_type_step = False
             type_step_name = step_name
@@ -2117,7 +2463,10 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                     lst.default, owner_container, scope, tr.name, lst.line, lst.column,
                     current_mapping=mqname, in_path=False,
                 )
-                if lt is not None and lt.name in ("Ref", "List"):
+                if lt is not None and (
+                    lt.name in ("Ref", "List")
+                    or isinstance(lst.default, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr))
+                ):
                     check_value_compat(
                         lst.default, lt, scope, owner_container, mqname,
                         tr.name, lst.line, lst.column, label=f"local property '{lst.name}'",
@@ -2160,10 +2509,32 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             st_t = normalize_vtype(_parse_type_str(st.type), qname)
             if st.default is not None:
                 validate_expr(st.default, qname, {}, qname, st.line, st.column, in_path=False)
-                if st_t is not None and st_t.name in ("Ref", "List"):
+                if st_t is not None and (
+                    st_t.name in ("Ref", "List")
+                    or isinstance(st.default, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr))
+                ):
                     check_value_compat(
                         st.default, st_t, {}, qname, None,
                         qname, st.line, st.column, label=f"property '{st.name}'",
+                    )
+        for unk in container.unknowns:
+            uqname = unk.qualified_name or f"{qname}.{unk.name}"
+            seen_u_params: Set[str] = set()
+            for up in unk.params:
+                if up.name in seen_u_params:
+                    add_issue(
+                        f"Name Collision in input point '{uqname}': Duplicate parameter '{up.name}'",
+                        up.line,
+                        up.column,
+                    )
+                    continue
+                seen_u_params.add(up.name)
+                ut = _parse_type_str(up.type)
+                if ut is None or ut.name not in SCALAR_TYPE_NAMES or ut.params:
+                    add_issue(
+                        f"Boundary Error in input point '{uqname}': Input point parameter '{up.name}' must have a scalar type (Number, String, or Boolean), got '{up.type}'",
+                        up.line,
+                        up.column,
                     )
         for inv in container.invariants:
             validate_invariant(inv, qname, {}, qname)
@@ -2268,6 +2639,13 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
             if isinstance(expr, IRNamedArg):
                 collect_expr_callees(expr.value, owner_container, mqname, callees, writes, local_scope)
                 return
+            if isinstance(expr, (IRBinaryExpr, IRComparisonExpr)):
+                collect_expr_callees(expr.left, owner_container, mqname, callees, writes, local_scope)
+                collect_expr_callees(expr.right, owner_container, mqname, callees, writes, local_scope)
+                return
+            if isinstance(expr, IRUnaryExpr):
+                collect_expr_callees(expr.operand, owner_container, mqname, callees, writes, local_scope)
+                return
             if isinstance(expr, Call):
                 if expr.name in ("spawn", "despawn") and writes is not None:
                     arg_txt = str(expr.args[0]) if expr.args else ""
@@ -2299,6 +2677,8 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 if isinstance(step, StateUpdate):
                     writes.append((f"property update '{step.target} := ...'", step.line, step.column))
                     collect_expr_callees(step.value, owner_container, mqname, callees, writes, local_scope)
+                elif isinstance(step, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+                    collect_expr_callees(step, owner_container, mqname, callees, writes, local_scope)
                 elif isinstance(step, Call):
                     if step.name in ("spawn", "despawn"):
                         arg_txt = str(step.args[0]) if step.args else ""
@@ -2325,6 +2705,8 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                             lam_scope[p.name] = pt
                     collect_body_effects(step.body, owner_container, mqname, writes, callees, lam_scope)
                 elif isinstance(step, Branch):
+                    if isinstance(step.target, IRComparisonExpr):
+                        collect_expr_callees(step.target, owner_container, mqname, callees, writes, local_scope)
                     for case in step.cases:
                         collect_body_effects(case.steps, owner_container, mqname, writes, callees, local_scope)
 
@@ -2367,35 +2749,44 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                         queue.append((nxt, chain + [nxt]))
             return None
 
-        def steps_must_pass_input(
+        def steps_input_coverage(
             steps: List[IRNode],
             boundary_qname: str,
-            own_unknowns: Set[str],
-        ) -> bool:
+            own_unknowns: Dict[str, IRUnknown],
+        ) -> Tuple[bool, Set[str]]:
             if not own_unknowns:
-                return False
+                return (False, set())
+            passed_any = False
+            passed_params: Set[str] = set()
             for step in steps:
                 if isinstance(step, StateUpdate):
                     continue
                 if isinstance(step, Transition):
-                    if steps_must_pass_input(step.body, boundary_qname, own_unknowns):
-                        return True
+                    sub_any, sub_params = steps_input_coverage(step.body, boundary_qname, own_unknowns)
+                    if sub_any:
+                        passed_any = True
+                    passed_params |= sub_params
                 elif isinstance(step, Branch):
-                    if (
-                        step.cases
-                        and any(str(c.value).strip('"') == "_" for c in step.cases)
-                        and all(
-                            steps_must_pass_input(c.steps, boundary_qname, own_unknowns)
+                    if step.cases and any(str(c.value).strip('"') == "_" for c in step.cases):
+                        branch_cov = [
+                            steps_input_coverage(c.steps, boundary_qname, own_unknowns)
                             for c in step.cases
-                        )
-                    ):
-                        return True
+                        ]
+                        if all(b[0] for b in branch_cov):
+                            passed_any = True
+                        if branch_cov:
+                            passed_params |= set.intersection(*(b[1] for b in branch_cov))
                 elif isinstance(step, Call):
                     if not isinstance(step.name, LiteralStr) and isinstance(step.name, str):
                         cand = step.name if "." in step.name else f"{boundary_qname}.{step.name}"
                         if cand in own_unknowns:
-                            return True
-            return False
+                            passed_any = True
+                            unk_node = own_unknowns[cand]
+                            if unk_node.params:
+                                for arg in step.args:
+                                    if isinstance(arg, str) and not isinstance(arg, LiteralStr) and "." not in arg:
+                                        passed_params.add(arg)
+            return (passed_any, passed_params)
 
         # Static Check 1: Observation Purity
         for mqname, (_, tr_ref) in qualified_transitions.items():
@@ -2409,14 +2800,15 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                         w_col,
                     )
 
-        # Static Check 2: Intervention Input-Point Traversal
+        # Static Check 2: Intervention Input-Point Traversal (+ typed input value accounting)
         for b_qname in sorted(boundary_shapes):
             b_members = container_members.get(b_qname, {})
-            own_unknowns: Set[str] = {
-                f"{b_qname}.{m_name}"
-                for m_name, (m_kind, _) in b_members.items()
+            own_unknowns: Dict[str, IRUnknown] = {
+                f"{b_qname}.{m_name}": m_node
+                for m_name, (m_kind, m_node) in b_members.items()
                 if m_kind == "Unknown"
             }
+            has_typed_inputs = any(bool(u.params) for u in own_unknowns.values())
             for m_name, (m_kind, m_node) in b_members.items():
                 if m_kind != "Mapping" or m_node.is_observation:
                     continue
@@ -2424,13 +2816,22 @@ def verify_ir(ir_program: IRProgram, symbol_table: Dict[str, Any]) -> List[Dict[
                 hit = find_reachable_write(mqname)
                 if hit is None:
                     continue
-                if not steps_must_pass_input(m_node.body, b_qname, own_unknowns):
+                passed_any, passed_params = steps_input_coverage(m_node.body, b_qname, own_unknowns)
+                if not passed_any:
                     chain, (w_desc, _, _) = hit
                     add_issue(
                         f"Boundary Error in intervention mapping '{mqname}': State-changing intervention (reaches {w_desc} via {' -> '.join(chain)}) must pass through an input point (declared unknown) of boundary shape '{b_qname}'",
                         m_node.line,
                         m_node.column,
                     )
+                elif has_typed_inputs and m_node.params:
+                    missing = [p.name for p in m_node.params if p.name not in passed_params]
+                    if missing:
+                        add_issue(
+                            f"Boundary Error in intervention mapping '{mqname}': Undeclared value inflow — parameter(s) {', '.join(missing)} of '{mqname}' must pass through a typed input point of boundary shape '{b_qname}'",
+                            m_node.line,
+                            m_node.column,
+                        )
 
     return issues
 

@@ -257,7 +257,7 @@ space Tank {
 
     # Deterministic across runs
     assert trace1 == trace2, "Runtime trace must be deterministic"
-    assert repr(res1) == repr(res2) == "(3.0, 3.0)", f"Unexpected result: {res1}"
+    assert repr(res1) == repr(res2) == "(3, 3)", f"Unexpected result: {res1}"
 
     # Dynamic species must NOT be entered/instantiated at container startup
     assert "[Run] Entering Shape: Plankton" not in trace1
@@ -267,7 +267,7 @@ space Tank {
     assert "[Spawn] Tank.Plankton#1" in trace1
     assert "[Spawn] Tank.Plankton#2" in trace1
     assert "[Spawn] Tank.Fry#1" in trace1
-    assert "[Update] Tank.Plankton#1.energy: 3.0 -> 9.0" in trace1
+    assert "[Update] Tank.Plankton#1.energy: 3 -> 9" in trace1
     assert "[Despawn] Tank.Plankton#1" in trace1
     assert "[Spawn] Tank.Plankton#3" in trace1
     assert interp1.live_instances["Tank.Plankton"] == ["Tank.Plankton#2", "Tank.Plankton#3"]
@@ -400,7 +400,7 @@ space World {
 """
     res, trace, _ = _exec_source(src)
     assert res == 7.0, f"Expected 7.0, got {res!r}"
-    assert "[Update] World.Plankton#1.energy: 4.0 -> 7.0" in trace
+    assert "[Update] World.Plankton#1.energy: 4 -> 7" in trace
 
     # Wrong species Ref<Fry> passed to Ref<Plankton> parameter -> Type Mismatch
     _assert_static_rejected(

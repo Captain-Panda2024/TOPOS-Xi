@@ -26,19 +26,21 @@ from typing import List, Optional, Any, Dict, Tuple, Set
 
 try:
     from .lexer import Lexer, Token, TokenType
-    from .parser import Parser
+    from .parser import Parser, _format_value_or_call
     from .ast_nodes import (
         ASTNode, LiteralStr, StringLitStr, NumberLitStr, IdentStr, TypeExpr, PropertyDef,
-        InvariantDecl, Parameter, NamedArg, MappingCall, PropertyUpdate, LambdaMapping, MatchCase,
-        MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef, ast_to_jsonable,
+        InvariantDecl, Parameter, NamedArg, MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr,
+        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl, ShapeDef,
+        SpaceDef, ast_to_jsonable,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
     from lexer import Lexer, Token, TokenType
-    from parser import Parser
+    from parser import Parser, _format_value_or_call
     from ast_nodes import (
         ASTNode, LiteralStr, StringLitStr, NumberLitStr, IdentStr, TypeExpr, PropertyDef,
-        InvariantDecl, Parameter, NamedArg, MappingCall, PropertyUpdate, LambdaMapping, MatchCase,
-        MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef, ast_to_jsonable,
+        InvariantDecl, Parameter, NamedArg, MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr,
+        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl, ShapeDef,
+        SpaceDef, ast_to_jsonable,
     )
 
 BUILTIN_VALUE_NAMES = frozenset({
@@ -46,11 +48,15 @@ BUILTIN_VALUE_NAMES = frozenset({
 })
 
 DYNAMIC_OP_NAMES = frozenset({
-    'spawn', 'despawn', 'count_of', 'instances_of', 'for_each',
+    'spawn', 'despawn', 'count_of', 'instances_of', 'for_each', 'select_one',
 })
 
 BUILTIN_TYPE_NAMES = frozenset({
     'Boolean', 'Number', 'String', 'Topology', 'Quantum',
+})
+
+SCALAR_TYPE_NAMES = frozenset({
+    'Boolean', 'Number', 'String',
 })
 
 _QUALIFIED_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
@@ -60,6 +66,57 @@ def _display_local_name(name: str) -> str:
     if isinstance(name, str) and not isinstance(name, LiteralStr) and '.' in name:
         return name.rsplit('.', 1)[-1]
     return str(name)
+
+
+def _normalize_number(x: float) -> Any:
+    """Normalize a finite IEEE-754 double into calculator form (int when integral within 15 digits; -0.0 -> 0)."""
+    if math.isnan(x) or math.isinf(x):
+        return x
+    if x == 0.0:
+        return 0
+    if x.is_integer() and abs(x) < 1e15:
+        return int(x)
+    return float(x)
+
+
+def _format_number(x: Any) -> str:
+    """Format a number in calculator style matching C's topos_format_double (%.15g, no trailing .0, -0 -> 0)."""
+    if isinstance(x, bool):
+        return "True" if x else "False"
+    if isinstance(x, int):
+        if abs(x) < 10**15:
+            return str(x)
+        x = float(x)
+    if isinstance(x, float):
+        if math.isnan(x):
+            return "nan"
+        if math.isinf(x):
+            return "-inf" if x < 0 else "inf"
+        if x == 0.0:
+            x = 0.0
+        return f"{x:.15g}"
+    return str(x)
+
+
+def _format_value(val: Any) -> str:
+    """Format any runtime value consistently with C's topos_format_str."""
+    if val is None:
+        return "None"
+    if isinstance(val, bool):
+        return "True" if val else "False"
+    if isinstance(val, (int, float)):
+        return _format_number(val)
+    if isinstance(val, Pair):
+        return f"({_format_value(val.left)}, {_format_value(val.right)})"
+    if isinstance(val, dict):
+        parts = []
+        for k, v in val.items():
+            v_str = repr(v) if isinstance(v, str) else _format_value(v)
+            parts.append(f"{k!r}: {v_str}")
+        return "{" + ", ".join(parts) + "}"
+    if isinstance(val, list):
+        return "[" + ", ".join(_format_value(x) for x in val) + "]"
+    return str(val)
 
 
 # --- StdLib Loader ---
@@ -845,6 +902,10 @@ class SemanticAnalyzer:
         strict_literals: bool = False,
     ):
         tn = target_type.name
+        if tn == 'Unknown':
+            # Declared-unknown / unannotated target type: no declared type to
+            # check against (the value's type is statically undeterminable).
+            return
         if tn == 'Boolean':
             if isinstance(val, LiteralStr):
                 raise SemanticError(
@@ -933,11 +994,17 @@ class SemanticAnalyzer:
             )
         for arg, param in zip(args, m_node.params):
             norm_pt = self._normalize_type(param.type, owner_c)
-            if strict_arity or (norm_pt is not None and norm_pt.name in ('Ref', 'List')):
+            if norm_pt is not None:
+                # Static argument type checking (TYPECHECK_SPEC §1): every
+                # explicit argument at every mapping call site is checked
+                # against the callee's declared parameter type, uniformly
+                # inside and outside boundary shapes. Literal strictness
+                # matches the typed input-point call-site check.
                 self._check_value_compat(
                     arg, norm_pt, scope, current_space, current_mapping,
                     context_name, line, col,
                     label=f"parameter '{param.name}' of '{entry['qname']}'",
+                    strict_literals=True,
                 )
 
     def _resolve_for_each_target(
@@ -1121,18 +1188,53 @@ class SemanticAnalyzer:
                 )
             return {'kind': 'DynamicDespawn', 'species_qname': sp_qname}
         if expr.name == 'count_of':
-            if len(expr.args) != 1:
+            if not (1 <= len(expr.args) <= 2):
                 raise SemanticError(
                     f"Dynamic Error in '{context_name}' at {line}:{col}: "
-                    f"'count_of' requires exactly 1 dynamic shape argument, got {len(expr.args)}"
+                    f"'count_of' requires 1 or 2 arguments (species, optional comparison predicate), got {len(expr.args)}"
                 )
             sp_qname = self._resolve_dynamic_species_arg(
                 expr.args[0], current_space, context_name, line, col, 'count_of'
             )
+            if len(expr.args) == 2:
+                pred = expr.args[1]
+                if not isinstance(pred, ComparisonExpr):
+                    raise SemanticError(
+                        f"Dynamic Error in '{context_name}' at {line}:{col}: "
+                        f"'count_of' second argument must be a comparison predicate ('<', '>', '=')"
+                    )
+                self._check_comparison_expr(
+                    pred, current_space, scope, context_name,
+                    current_mapping=current_mapping, predicate_species=sp_qname,
+                )
             return {
                 'kind': 'DynamicCount',
                 'species_qname': sp_qname,
                 'type': TypeExpr('Number', []),
+            }
+        if expr.name == 'select_one':
+            if len(expr.args) != 2:
+                raise SemanticError(
+                    f"Dynamic Error in '{context_name}' at {line}:{col}: "
+                    f"'select_one' requires exactly 2 arguments (species, comparison predicate), got {len(expr.args)}"
+                )
+            sp_qname = self._resolve_dynamic_species_arg(
+                expr.args[0], current_space, context_name, line, col, 'select_one'
+            )
+            pred = expr.args[1]
+            if not isinstance(pred, ComparisonExpr):
+                raise SemanticError(
+                    f"Dynamic Error in '{context_name}' at {line}:{col}: "
+                    f"'select_one' second argument must be a comparison predicate ('<', '>', '=')"
+                )
+            self._check_comparison_expr(
+                pred, current_space, scope, context_name,
+                current_mapping=current_mapping, predicate_species=sp_qname,
+            )
+            return {
+                'kind': 'DynamicSelectOne',
+                'species_qname': sp_qname,
+                'type': TypeExpr('Ref', [TypeExpr(sp_qname, [])]),
             }
         if expr.name == 'instances_of':
             if current_mapping is None:
@@ -1250,6 +1352,7 @@ class SemanticAnalyzer:
         col: int = 0,
         is_call: bool = False,
         current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
     ) -> Dict[str, Any]:
         if isinstance(name, LiteralStr):
             return {'kind': 'Literal', 'name': str(name)}
@@ -1324,6 +1427,34 @@ class SemanticAnalyzer:
         # Case 2: Unqualified (local) name
         if name in BUILTIN_VALUE_NAMES:
             return {'kind': 'Builtin', 'name': name}
+
+        if predicate_species is not None:
+            sp_mem = self.container_members.get(predicate_species, {}).get(name)
+            if sp_mem is not None and sp_mem.get('kind') == 'Property':
+                in_caller_local = bool(local_scope and name in local_scope)
+                in_caller_inner = bool(
+                    current_mapping and name in self.mapping_inner_members.get(current_mapping, {})
+                )
+                in_caller_container = bool(
+                    current_space and name in self.container_members.get(current_space, {})
+                )
+                if in_caller_local or in_caller_inner or in_caller_container:
+                    raise SemanticError(
+                        f"Name Collision in '{context_name}' at {line}:{col}: "
+                        f"Predicate name '{name}' is ambiguous between property of '{predicate_species}' "
+                        f"and caller scope (rename caller binding or use qualified name)"
+                    )
+                if is_call:
+                    raise SemanticError(
+                        f"Call Error in '{context_name}' at {line}:{col}: "
+                        f"Cannot call property '{name}' of dynamic shape '{predicate_species}' as a mapping"
+                    )
+                return {
+                    'kind': 'SpeciesProp',
+                    'name': name,
+                    'species_qname': predicate_species,
+                    'prop_type': self._normalize_type(sp_mem['prop_type'], predicate_species),
+                }
 
         if local_scope and name in local_scope:
             if is_call:
@@ -1429,6 +1560,135 @@ class SemanticAnalyzer:
             f"(declare with 'unknown {name}' if intentionally unknown)"
         )
 
+    def _check_numeric_operand(
+        self,
+        operand: Any,
+        op: str,
+        scope: Dict[str, TypeExpr],
+        current_space: Optional[str],
+        current_mapping: Optional[str],
+        context_name: str,
+        line: int,
+        col: int,
+        predicate_species: Optional[str] = None,
+        op_kind: str = "Arithmetic",
+    ):
+        if isinstance(operand, StringLitStr):
+            raise SemanticError(
+                f"Type Mismatch in '{context_name}' at {line}:{col}: "
+                f"{op_kind} operator '{op}' requires Number operand, got String '{operand}'"
+            )
+        if isinstance(operand, NumberLitStr):
+            return
+        if isinstance(operand, LiteralStr):
+            try:
+                float(operand)
+            except (ValueError, TypeError):
+                raise SemanticError(
+                    f"Type Mismatch in '{context_name}' at {line}:{col}: "
+                    f"{op_kind} operator '{op}' requires Number operand, got '{operand}'"
+                )
+            return
+        vt = self._infer_type(
+            operand, scope, current_space, current_mapping, predicate_species=predicate_species
+        )
+        if vt.name not in ('Number', 'Unknown'):
+            raise SemanticError(
+                f"Type Mismatch in '{context_name}' at {line}:{col}: "
+                f"{op_kind} operator '{op}' requires Number operand, got {vt}"
+            )
+
+    def _check_comparison_expr(
+        self,
+        expr: ComparisonExpr,
+        current_space: Optional[str],
+        local_scope: Optional[Dict[str, TypeExpr]],
+        context_name: str,
+        current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
+    ):
+        e_line = expr.line
+        e_col = expr.column
+        scope = local_scope or {}
+        self._validate_expr_refs(
+            expr.left, current_space, scope, context_name,
+            line=e_line, col=e_col, current_mapping=current_mapping,
+            in_path=False, predicate_species=predicate_species,
+        )
+        self._validate_expr_refs(
+            expr.right, current_space, scope, context_name,
+            line=e_line, col=e_col, current_mapping=current_mapping,
+            in_path=False, predicate_species=predicate_species,
+        )
+        if expr.op in ('<', '>', '<=', '>='):
+            self._check_numeric_operand(
+                expr.left, expr.op, scope, current_space, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+                op_kind="Comparison",
+            )
+            self._check_numeric_operand(
+                expr.right, expr.op, scope, current_space, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+                op_kind="Comparison",
+            )
+        elif expr.op in ('=', '!='):
+            lt = self._infer_type(
+                expr.left, scope, current_space, current_mapping, predicate_species=predicate_species
+            )
+            rt = self._infer_type(
+                expr.right, scope, current_space, current_mapping, predicate_species=predicate_species
+            )
+            if lt.name != 'Unknown' and rt.name != 'Unknown' and not self._is_equivalent(lt, rt, scope):
+                raise SemanticError(
+                    f"Type Mismatch in '{context_name}' at {e_line}:{e_col}: "
+                    f"Cannot compare {lt} and {rt} with '{expr.op}'"
+                )
+
+    def _check_unknown_usage(
+        self,
+        res: Dict[str, Any],
+        is_call: bool,
+        args: List[Any],
+        scope: Dict[str, TypeExpr],
+        current_space: Optional[str],
+        current_mapping: Optional[str],
+        context_name: str,
+        line: int,
+        col: int,
+    ):
+        unk_node: UnknownDecl = res['node']
+        uqname = res['qname']
+        if is_call:
+            if len(unk_node.params) == 0:
+                if len(args) > 0:
+                    raise SemanticError(
+                        f"Boundary Error in '{context_name}' at {line}:{col}: "
+                        f"Input point '{uqname}' declares no parameters and cannot accept undeclared argument(s)"
+                    )
+                return
+            if len(args) != len(unk_node.params):
+                raise SemanticError(
+                    f"Call Error in '{context_name}' at {line}:{col}: "
+                    f"Input point '{uqname}' expects {len(unk_node.params)} argument(s), got {len(args)}"
+                )
+            for arg, param in zip(args, unk_node.params):
+                self._validate_expr_refs(
+                    arg, current_space, scope, context_name,
+                    line=line, col=col, current_mapping=current_mapping, in_path=False,
+                )
+                self._check_value_compat(
+                    arg, param.type, scope, current_space, current_mapping,
+                    context_name, line, col,
+                    label=f"input parameter '{param.name}' of '{uqname}'",
+                    strict_literals=True,
+                )
+        else:
+            if len(unk_node.params) > 0:
+                raise SemanticError(
+                    f"Boundary Error in '{context_name}' at {line}:{col}: "
+                    f"Typed input point '{uqname}' requires {len(unk_node.params)} argument(s)"
+                )
+
     def _validate_expr_refs(
         self,
         expr: Any,
@@ -1439,8 +1699,50 @@ class SemanticAnalyzer:
         col: int = 0,
         current_mapping: Optional[str] = None,
         in_path: bool = False,
+        predicate_species: Optional[str] = None,
     ):
         if expr is None or isinstance(expr, LiteralStr):
+            return
+        if isinstance(expr, ComparisonExpr):
+            self._check_comparison_expr(
+                expr, current_space, local_scope, context_name,
+                current_mapping=current_mapping, predicate_species=predicate_species,
+            )
+            return
+        if isinstance(expr, BinaryExpr):
+            e_line = expr.line or line
+            e_col = expr.column or col
+            self._validate_expr_refs(
+                expr.left, current_space, local_scope, context_name,
+                line=e_line, col=e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            self._validate_expr_refs(
+                expr.right, current_space, local_scope, context_name,
+                line=e_line, col=e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            self._check_numeric_operand(
+                expr.left, expr.op, local_scope or {}, current_space, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
+            self._check_numeric_operand(
+                expr.right, expr.op, local_scope or {}, current_space, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
+            return
+        if isinstance(expr, UnaryExpr):
+            e_line = expr.line or line
+            e_col = expr.column or col
+            self._validate_expr_refs(
+                expr.operand, current_space, local_scope, context_name,
+                line=e_line, col=e_col, current_mapping=current_mapping,
+                in_path=False, predicate_species=predicate_species,
+            )
+            self._check_numeric_operand(
+                expr.operand, expr.op, local_scope or {}, current_space, current_mapping,
+                context_name, e_line, e_col, predicate_species=predicate_species,
+            )
             return
         if isinstance(expr, NamedArg):
             raise SemanticError(
@@ -1459,18 +1761,24 @@ class SemanticAnalyzer:
             res = self._resolve_name(
                 expr.name, current_space, local_scope, context_name,
                 line=e_line, col=e_col, is_call=True,
-                current_mapping=current_mapping,
+                current_mapping=current_mapping, predicate_species=predicate_species,
             )
             if res.get('kind') == 'Unknown':
                 self._record_unknown_usage(
                     res['qname'], expr.name, current_space, current_mapping,
                     context_name, e_line, e_col,
                 )
+                self._check_unknown_usage(
+                    res, True, expr.args, local_scope or {}, current_space, current_mapping,
+                    context_name, e_line, e_col,
+                )
+                return
             for arg in expr.args:
                 self._validate_expr_refs(
                     arg, current_space, local_scope, context_name,
                     line=e_line, col=e_col,
                     current_mapping=current_mapping, in_path=in_path,
+                    predicate_species=predicate_species,
                 )
             if res.get('kind') == 'Mapping':
                 self._check_call_arguments(
@@ -1485,7 +1793,7 @@ class SemanticAnalyzer:
             res = self._resolve_name(
                 expr, current_space, local_scope, context_name,
                 line=e_line, col=e_col, is_call=False,
-                current_mapping=current_mapping,
+                current_mapping=current_mapping, predicate_species=predicate_species,
             )
             if res.get('via_ref'):
                 raise SemanticError(
@@ -1495,6 +1803,10 @@ class SemanticAnalyzer:
             if res.get('kind') == 'Unknown':
                 self._record_unknown_usage(
                     res['qname'], expr, current_space, current_mapping,
+                    context_name, e_line, e_col,
+                )
+                self._check_unknown_usage(
+                    res, False, [], local_scope or {}, current_space, current_mapping,
                     context_name, e_line, e_col,
                 )
 
@@ -1618,6 +1930,13 @@ class SemanticAnalyzer:
         if isinstance(expr, NamedArg):
             self._collect_expr_callees(expr.value, owner_container, mqname, callees, writes, local_scope)
             return
+        if isinstance(expr, (BinaryExpr, ComparisonExpr)):
+            self._collect_expr_callees(expr.left, owner_container, mqname, callees, writes, local_scope)
+            self._collect_expr_callees(expr.right, owner_container, mqname, callees, writes, local_scope)
+            return
+        if isinstance(expr, UnaryExpr):
+            self._collect_expr_callees(expr.operand, owner_container, mqname, callees, writes, local_scope)
+            return
         if isinstance(expr, MappingCall):
             if expr.name in ('spawn', 'despawn') and writes is not None:
                 arg_txt = str(expr.args[0]) if expr.args else ''
@@ -1650,6 +1969,8 @@ class SemanticAnalyzer:
             if isinstance(step, PropertyUpdate):
                 writes.append((f"property update '{step.target} := ...'", step.line, step.column))
                 self._collect_expr_callees(step.value, owner_container, mqname, callees, writes, local_scope)
+            elif isinstance(step, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+                self._collect_expr_callees(step, owner_container, mqname, callees, writes, local_scope)
             elif isinstance(step, MappingCall):
                 if step.name in ('spawn', 'despawn'):
                     arg_txt = str(step.args[0]) if step.args else ''
@@ -1672,6 +1993,8 @@ class SemanticAnalyzer:
                 lam_scope = {p.name: self._normalize_type(p.type, owner_container) for p in step.params}
                 self._collect_path_effects(step.path, owner_container, mqname, writes, callees, lam_scope)
             elif isinstance(step, MatchExpr):
+                if isinstance(step.target, ComparisonExpr):
+                    self._collect_expr_callees(step.target, owner_container, mqname, callees, writes, local_scope)
                 for case in step.cases:
                     self._collect_path_effects(case.path, owner_container, mqname, writes, callees, local_scope)
             elif isinstance(step, str) and not isinstance(step, LiteralStr):
@@ -1680,39 +2003,50 @@ class SemanticAnalyzer:
                     callees.append(qn)
 
     @staticmethod
-    def _path_must_pass_input(
+    def _path_input_coverage(
         steps: List[Any],
         boundary_qname: str,
-        own_unknowns: Set[str],
-    ) -> bool:
+        own_unknowns: Dict[str, UnknownDecl],
+    ) -> Tuple[bool, Set[str]]:
         if not own_unknowns:
-            return False
+            return (False, set())
+        passed_any = False
+        passed_params: Set[str] = set()
         for step in steps:
             if isinstance(step, PropertyUpdate):
                 continue
             if isinstance(step, LambdaMapping):
-                if SemanticAnalyzer._path_must_pass_input(step.path, boundary_qname, own_unknowns):
-                    return True
+                sub_any, sub_params = SemanticAnalyzer._path_input_coverage(
+                    step.path, boundary_qname, own_unknowns
+                )
+                if sub_any:
+                    passed_any = True
+                passed_params |= sub_params
             elif isinstance(step, MatchExpr):
-                if (
-                    step.cases
-                    and any(str(c.value).strip('"') == '_' for c in step.cases)
-                    and all(
-                        SemanticAnalyzer._path_must_pass_input(c.path, boundary_qname, own_unknowns)
+                if step.cases and any(str(c.value).strip('"') == '_' for c in step.cases):
+                    branch_cov = [
+                        SemanticAnalyzer._path_input_coverage(c.path, boundary_qname, own_unknowns)
                         for c in step.cases
-                    )
-                ):
-                    return True
+                    ]
+                    if all(b[0] for b in branch_cov):
+                        passed_any = True
+                    if branch_cov:
+                        passed_params |= set.intersection(*(b[1] for b in branch_cov))
             elif isinstance(step, MappingCall):
                 sn = step.name
                 cand = sn if '.' in sn else f"{boundary_qname}.{sn}"
                 if cand in own_unknowns:
-                    return True
+                    passed_any = True
+                    unk_node = own_unknowns[cand]
+                    if unk_node.params:
+                        for arg in step.args:
+                            if isinstance(arg, str) and not isinstance(arg, LiteralStr) and '.' not in arg:
+                                passed_params.add(arg)
             elif isinstance(step, str) and not isinstance(step, LiteralStr):
                 cand = step if '.' in step else f"{boundary_qname}.{step}"
                 if cand in own_unknowns:
-                    return True
-        return False
+                    passed_any = True
+        return (passed_any, passed_params)
 
     def _check_boundary_rules(self) -> None:
         if not self.boundary_shapes:
@@ -1768,12 +2102,15 @@ class SemanticAnalyzer:
                         f"(call chain: {' -> '.join(chain)})"
                     )
 
-        # Static Check 2: Intervention Input-Point Traversal
+        # Static Check 2: Intervention Input-Point Traversal (+ typed input value accounting)
         for b_qname in sorted(self.boundary_shapes):
             b_members = self.container_members.get(b_qname, {})
-            own_unknowns: Set[str] = {
-                ent['qname'] for ent in b_members.values() if ent.get('kind') == 'Unknown'
+            own_unknowns: Dict[str, UnknownDecl] = {
+                ent['qname']: ent['node']
+                for ent in b_members.values()
+                if ent.get('kind') == 'Unknown'
             }
+            has_typed_inputs = any(bool(u.params) for u in own_unknowns.values())
             for ent in b_members.values():
                 if ent.get('kind') != 'Mapping' or ent.get('is_observation'):
                     continue
@@ -1782,13 +2119,22 @@ class SemanticAnalyzer:
                 hit = find_reachable_write(mqname)
                 if hit is None:
                     continue
-                if not self._path_must_pass_input(m_node.path, b_qname, own_unknowns):
+                passed_any, passed_params = self._path_input_coverage(m_node.path, b_qname, own_unknowns)
+                if not passed_any:
                     chain, (w_desc, _, _) = hit
                     raise SemanticError(
                         f"Boundary Error in intervention mapping '{mqname}' at {m_node.line}:{m_node.column}: "
                         f"State-changing intervention (reaches {w_desc} via {' -> '.join(chain)}) "
                         f"must pass through an input point (declared unknown) of boundary shape '{b_qname}'"
                     )
+                if has_typed_inputs and m_node.params:
+                    missing = [p.name for p in m_node.params if p.name not in passed_params]
+                    if missing:
+                        raise SemanticError(
+                            f"Boundary Error in intervention mapping '{mqname}' at {m_node.line}:{m_node.column}: "
+                            f"Undeclared value inflow — parameter(s) {', '.join(missing)} of '{mqname}' "
+                            f"must pass through a typed input point of boundary shape '{b_qname}'"
+                        )
 
     def visit_list(self, nodes: List[ASTNode]):
         self._register_program(nodes)
@@ -1843,6 +2189,20 @@ class SemanticAnalyzer:
         qname = node.qualified_name or (
             f"{self._current_space}.{node.name}" if self._current_space else node.name
         )
+        seen_params: Set[str] = set()
+        for param in node.params:
+            if param.name in seen_params:
+                raise SemanticError(
+                    f"Name Collision in input point '{qname}' at {param.line}:{param.column}: "
+                    f"Duplicate parameter '{param.name}'"
+                )
+            seen_params.add(param.name)
+            if param.type.name not in SCALAR_TYPE_NAMES or param.type.params:
+                raise SemanticError(
+                    f"Boundary Error in input point '{qname}' at {param.line}:{param.column}: "
+                    f"Input point parameter '{param.name}' must have a scalar type "
+                    f"(Number, String, or Boolean), got '{param.type}'"
+                )
         print(f"  [Unknown] {qname} (unresolved)")
 
     def visit_InvariantDecl(
@@ -2016,12 +2376,14 @@ class SemanticAnalyzer:
     def _step_to_str(self, step):
         if isinstance(step, MappingCall):
             return step.name
+        if isinstance(step, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+            return _format_value_or_call(step)
         if isinstance(step, PropertyUpdate):
             return f"{step.target} := {self._step_to_str(step.value)}"
         if isinstance(step, LambdaMapping):
             return "(lambda)"
         if isinstance(step, MatchExpr):
-            return f"match({step.target})"
+            return f"match({_format_value_or_call(step.target)})"
         return str(step)
 
     def _resolve_type_properties(self, type_expr: TypeExpr, scope: Dict[str, TypeExpr] = None) -> Dict[str, Any]:
@@ -2079,22 +2441,36 @@ class SemanticAnalyzer:
         scope: Dict[str, TypeExpr],
         current_space: Optional[str] = None,
         current_mapping: Optional[str] = None,
+        predicate_species: Optional[str] = None,
     ) -> TypeExpr:
+        if isinstance(val, ComparisonExpr):
+            return TypeExpr("Boolean", [])
+        if isinstance(val, (BinaryExpr, UnaryExpr)):
+            return TypeExpr("Number", [])
         if isinstance(val, MappingCall):
             if val.name == 'pair' and len(val.args) == 2:
                 return TypeExpr(
                     '*',
                     [
-                        self._infer_type(val.args[0], scope, current_space, current_mapping),
-                        self._infer_type(val.args[1], scope, current_space, current_mapping),
+                        self._infer_type(val.args[0], scope, current_space, current_mapping, predicate_species),
+                        self._infer_type(val.args[1], scope, current_space, current_mapping, predicate_species),
                     ],
                 )
             if val.name in ('fst', 'snd') and len(val.args) == 1:
-                inner = self._infer_type(val.args[0], scope, current_space, current_mapping)
+                inner = self._infer_type(val.args[0], scope, current_space, current_mapping, predicate_species)
                 if inner and inner.name == '*' and inner.params and len(inner.params) == 2:
                     return inner.params[0] if val.name == 'fst' else inner.params[1]
                 return TypeExpr("Unknown", [])
             if val.name == 'spawn' and len(val.args) >= 1 and isinstance(val.args[0], str) and not isinstance(val.args[0], LiteralStr):
+                arg0 = val.args[0]
+                if '.' in arg0 and arg0 in self.dynamic_shapes:
+                    return TypeExpr('Ref', [TypeExpr(arg0, [])])
+                if '.' not in arg0 and current_space:
+                    ent = self.container_members.get(current_space, {}).get(arg0)
+                    if ent and ent.get('kind') == 'Species':
+                        return TypeExpr('Ref', [TypeExpr(ent['qname'], [])])
+                return TypeExpr('Unknown', [])
+            if val.name == 'select_one' and len(val.args) == 2 and isinstance(val.args[0], str) and not isinstance(val.args[0], LiteralStr):
                 arg0 = val.args[0]
                 if '.' in arg0 and arg0 in self.dynamic_shapes:
                     return TypeExpr('Ref', [TypeExpr(arg0, [])])
@@ -2112,14 +2488,14 @@ class SemanticAnalyzer:
                     if ent and ent.get('kind') == 'Species':
                         return TypeExpr('List', [TypeExpr('Ref', [TypeExpr(ent['qname'], [])])])
                 return TypeExpr('Unknown', [])
-            if val.name == 'count_of' and len(val.args) == 1:
+            if val.name == 'count_of' and 1 <= len(val.args) <= 2:
                 return TypeExpr('Number', [])
             if val.name in ('despawn', 'for_each'):
                 return TypeExpr('Unknown', [])
             res = self._resolve_name(
                 val.name, current_space, scope, val.name,
                 line=val.line, col=val.column, is_call=True,
-                current_mapping=current_mapping,
+                current_mapping=current_mapping, predicate_species=predicate_species,
             )
             target = None
             if res['kind'] == 'Mapping':
@@ -2144,8 +2520,16 @@ class SemanticAnalyzer:
                     return TypeExpr("String", [])
             if val in ('true', 'false'):
                 return TypeExpr("Boolean", [])
+            if '.' not in val and predicate_species is not None:
+                sp_mem = self.container_members.get(predicate_species, {}).get(val)
+                if sp_mem is not None and sp_mem.get('kind') == 'Property':
+                    return self._normalize_type(sp_mem['prop_type'], predicate_species)
             if '.' in val and val in self.qualified_symbols:
                 entry = self.qualified_symbols[val]
+                if entry.get('kind') == 'Unknown':
+                    # A value coming from a declared unknown carries no
+                    # statically determinable type (Axiom 8).
+                    return TypeExpr("Unknown", [])
                 if entry.get('kind') == 'Property' and entry.get('owner') == current_space:
                     return self._normalize_type(entry['prop_type'], current_space)
             if val in scope:
@@ -2154,6 +2538,8 @@ class SemanticAnalyzer:
                 mem = self.container_members[current_space][val]
                 if mem['kind'] == 'Property':
                     return self._normalize_type(mem['prop_type'], current_space)
+                if mem['kind'] == 'Unknown':
+                    return TypeExpr("Unknown", [])
                 if mem['kind'] == 'Shape':
                     return TypeExpr(mem['qname'], [])
                 return TypeExpr(val, [])
@@ -2324,25 +2710,54 @@ class SemanticAnalyzer:
                 # Property update preserves cursor_type unchanged
                 continue
 
+            if isinstance(step, ComparisonExpr):
+                self._validate_expr_refs(
+                    step, current_space, scope, context_name,
+                    line=step.line, col=step.column,
+                    current_mapping=current_mapping, in_path=False,
+                )
+                cursor_type = TypeExpr("Boolean", [])
+                continue
+
+            if isinstance(step, (BinaryExpr, UnaryExpr)):
+                self._validate_expr_refs(
+                    step, current_space, scope, context_name,
+                    line=step.line, col=step.column,
+                    current_mapping=current_mapping, in_path=False,
+                )
+                cursor_type = TypeExpr("Number", [])
+                continue
+
+            if isinstance(step, NumberLitStr):
+                cursor_type = TypeExpr("Number", [])
+                continue
+
             if isinstance(step, (LambdaMapping, MatchExpr)):
                 if isinstance(step, LambdaMapping):
                     self.visit_LambdaMapping(
                         step, current_space=current_space, current_mapping=current_mapping
                     )
                 elif isinstance(step, MatchExpr):
-                    print(f"    [Match] Analyzing branching logic on '{step.target}'...")
-                    t_line = getattr(step.target, 'line', 0) or step.line
-                    t_col = getattr(step.target, 'column', 0) or step.column
-                    mres = self._resolve_name(
-                        step.target, current_space, scope, context_name,
-                        line=t_line, col=t_col, is_call=False,
-                        current_mapping=current_mapping,
-                    )
-                    if mres.get('kind') == 'Unknown':
-                        self._record_unknown_usage(
-                            mres['qname'], step.target, current_space, current_mapping,
-                            context_name, t_line, t_col,
+                    print(f"    [Match] Analyzing branching logic on '{_format_value_or_call(step.target)}'...")
+                    if isinstance(step.target, ComparisonExpr):
+                        self._validate_expr_refs(
+                            step.target, current_space, scope, context_name,
+                            line=step.target.line or step.line, col=step.target.column or step.column,
+                            current_mapping=current_mapping, in_path=False,
                         )
+                    else:
+                        t_line = getattr(step.target, 'line', 0) or step.line
+                        t_col = getattr(step.target, 'column', 0) or step.column
+                        mres = self._resolve_name(
+                            step.target, current_space, scope, context_name,
+                            line=t_line, col=t_col, is_call=False,
+                            current_mapping=current_mapping,
+                        )
+                        if mres.get('kind') == 'Unknown':
+                            self._record_unknown_usage(
+                                mres['qname'], step.target, current_space, current_mapping,
+                                context_name, t_line, t_col,
+                            )
                     for case in step.cases:
                         self.analyze_path(
                             f"case {case.value}", case.path, cursor_type, None, scope,
@@ -2362,19 +2777,18 @@ class SemanticAnalyzer:
                     step, current_space, scope, context_name,
                     current_mapping=current_mapping, in_path=True,
                 )
-                if dyn_res['kind'] in ('DynamicSpawn', 'DynamicCount', 'DynamicInstances'):
+                if dyn_res['kind'] in ('DynamicSpawn', 'DynamicCount', 'DynamicInstances', 'DynamicSelectOne'):
                     cursor_type = dyn_res['type']
                 # DynamicDespawn and DynamicForEach preserve cursor_type unchanged
                 continue
 
-            if is_call:
-                for arg in step.args:
-                    self._validate_expr_refs(
-                        arg, current_space, scope, context_name, step_line, step_col,
-                        current_mapping=current_mapping, in_path=True,
-                    )
-
             if step_name in ('fst', 'snd'):
+                if is_call:
+                    for arg in step.args:
+                        self._validate_expr_refs(
+                            arg, current_space, scope, context_name, step_line, step_col,
+                            current_mapping=current_mapping, in_path=True,
+                        )
                 rc = scope[cursor_type.name] if cursor_type and cursor_type.name in scope else cursor_type
                 if not rc or rc.name != '*':
                     raise SemanticError(
@@ -2384,6 +2798,12 @@ class SemanticAnalyzer:
                 continue
 
             if step_name == 'pair':
+                if is_call:
+                    for arg in step.args:
+                        self._validate_expr_refs(
+                            arg, current_space, scope, context_name, step_line, step_col,
+                            current_mapping=current_mapping, in_path=True,
+                        )
                 if is_call and len(step.args) == 2:
                     cursor_type = TypeExpr(
                         '*',
@@ -2401,20 +2821,32 @@ class SemanticAnalyzer:
                 current_mapping=current_mapping,
             )
 
+            if resolved['kind'] == 'Unknown':
+                self._record_unknown_usage(
+                    resolved['qname'], step_name, current_space, current_mapping,
+                    context_name, step_line, step_col,
+                )
+                self._check_unknown_usage(
+                    resolved, is_call, step.args if is_call else [],
+                    scope, current_space, current_mapping,
+                    context_name, step_line, step_col,
+                )
+                # Axiom 8: declared unknown preserves cursor_type unchanged
+                continue
+
+            if is_call:
+                for arg in step.args:
+                    self._validate_expr_refs(
+                        arg, current_space, scope, context_name, step_line, step_col,
+                        current_mapping=current_mapping, in_path=True,
+                    )
+
             if is_call and resolved.get('kind') == 'Mapping':
                 self._check_call_arguments(
                     resolved, step.args, scope, current_space, current_mapping,
                     context_name, step_line, step_col,
                     strict_arity=bool(resolved.get('via_ref')),
                 )
-
-            if resolved['kind'] == 'Unknown':
-                self._record_unknown_usage(
-                    resolved['qname'], step_name, current_space, current_mapping,
-                    context_name, step_line, step_col,
-                )
-                # Axiom 8: declared unknown preserves cursor_type unchanged
-                continue
 
             ss = None
             st = None
@@ -2487,7 +2919,7 @@ class SemanticAnalyzer:
             )
 
         for step in path:
-            if isinstance(step, (LambdaMapping, MatchExpr, PropertyUpdate)):
+            if isinstance(step, (LambdaMapping, MatchExpr, PropertyUpdate, BinaryExpr, ComparisonExpr, UnaryExpr)):
                 continue
             sn = step.name if isinstance(step, MappingCall) else step
             if sn in self.stdlib_symbols and self.stdlib_symbols[sn].get('effect') == 'Collapse_Wavefunction':
@@ -2504,11 +2936,19 @@ class SemanticAnalyzer:
         tn = target_type.name
         scope = local_scope or {}
         if tn == 'Boolean':
-            if value not in ('true', 'false'):
+            if isinstance(value, LiteralStr):
                 raise SemanticError(f"Type Mismatch: Expected Boolean, got '{value}'")
+            vt = self._infer_type(value, scope, current_container, current_mapping)
+            if vt.name != 'Unknown' and not self._is_equivalent(vt, target_type, scope):
+                raise SemanticError(f"Type Mismatch: Expected Boolean, got {vt}")
             return
         if tn == 'Number':
-            if isinstance(value, MappingCall):
+            if isinstance(value, (MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr)):
+                vt = self._infer_type(value, scope, current_container, current_mapping)
+                if vt.name not in ('Number', 'Unknown'):
+                    raise SemanticError(f"Type Mismatch: Expected Number, got {vt}")
+                return
+            if isinstance(value, str) and not isinstance(value, LiteralStr):
                 vt = self._infer_type(value, scope, current_container, current_mapping)
                 if vt.name not in ('Number', 'Unknown'):
                     raise SemanticError(f"Type Mismatch: Expected Number, got {vt}")
@@ -2570,7 +3010,7 @@ class Pair:
     right: Any
 
     def __repr__(self):
-        return f"({self.left}, {self.right})"
+        return f"({_format_value(self.left)}, {_format_value(self.right)})"
 
 
 @dataclass(frozen=True)
@@ -2616,6 +3056,7 @@ class Interpreter:
         self.current_species: Optional[str] = None
         self.current_mapping: Optional[str] = None
         self.current_locals: Dict[str, Any] = {}
+        self._predicate_props: Optional[Dict[str, Any]] = None
         self._monotonic_prev: Dict[int, float] = {}
 
     @staticmethod
@@ -2680,6 +3121,12 @@ class Interpreter:
                     ok = (lf > rf)
                 elif inv.op == '=':
                     ok = (lf == rf)
+                elif inv.op == '<=':
+                    ok = (lf <= rf)
+                elif inv.op == '>=':
+                    ok = (lf >= rf)
+                elif inv.op == '!=':
+                    ok = (lf != rf)
                 else:
                     ok = False
                 if not ok:
@@ -2687,10 +3134,10 @@ class Interpreter:
                         f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column}"
                     )
                 return
-            if inv.op == '=':
+            if inv.op in ('=', '!='):
                 lv_cmp = str(lv) if isinstance(lv, QuantumState) else lv
                 rv_cmp = str(rv) if isinstance(rv, QuantumState) else rv
-                if lv_cmp != rv_cmp:
+                if (lv_cmp != rv_cmp) if inv.op == '=' else (lv_cmp == rv_cmp):
                     raise RuntimeError(
                         f"[Invariant] Violation: {inv.text} at {inv.line}:{inv.column}"
                     )
@@ -2813,6 +3260,9 @@ class Interpreter:
                             if local_prop in props:
                                 return props[local_prop]
             return None
+        # Predicate candidate property overlay (used during select_one / count_of predicate eval)
+        if self._predicate_props is not None and name in self._predicate_props:
+            return self._predicate_props[name]
         # Local frame ONLY (no scope-chain walk into callers)
         if name in self.current_locals:
             return self.current_locals[name]
@@ -2908,7 +3358,7 @@ class Interpreter:
             for prop in species_node.properties:
                 if prop.name in init_values:
                     val = self._coerce_property_value(prop.type.name, init_values[prop.name])
-                    print(f"  [Init] Property '{prop.name}' set to: {val}")
+                    print(f"  [Init] Property '{prop.name}' set to: {_format_value(val)}")
                 else:
                     val = self.execute(prop)
                 self.runtime_state[inst_qname]['properties'][prop.name] = val
@@ -2947,6 +3397,10 @@ class Interpreter:
             )
         live_list = self.live_instances.get(ref_val.species_qname, [])
         if ref_val.qname in self.despawned_instances or ref_val.qname not in live_list:
+            if ref_val.seq == 0:
+                raise RuntimeError(
+                    f"[Dynamic] Dead Reference Error: cannot despawn absent reference '{ref_val.qname}'"
+                )
             raise RuntimeError(
                 f"[Dynamic] Dead Reference Error: instance '{ref_val.qname}' is already despawned"
             )
@@ -2957,9 +3411,42 @@ class Interpreter:
         ind = "  " * (depth + 1)
         print(f"{ind}  [Despawn] {ref_val.qname}")
 
-    def _count_instances(self, species_arg: Any) -> int:
+    def _eval_species_predicate(
+        self, inst_qname: str, pred: ComparisonExpr, depth: int = 0
+    ) -> bool:
+        prev_pred = self._predicate_props
+        self._predicate_props = self.runtime_state[inst_qname]['properties']
+        try:
+            return bool(self._eval_comparison(pred, depth=depth))
+        finally:
+            self._predicate_props = prev_pred
+
+    def _select_one_instance(
+        self, species_arg: Any, pred: ComparisonExpr, depth: int = 0
+    ) -> InstanceRef:
+        sp_qname = self._resolve_dynamic_species(species_arg, "SelectOne")
+        parent_qname = self.dynamic_shape_parents[sp_qname]
+        for inst_qname in self.live_instances.get(sp_qname, ()):
+            if self._eval_species_predicate(inst_qname, pred, depth=depth):
+                return self.instance_refs[inst_qname]
+        return InstanceRef(
+            qname=f"{sp_qname}#absent",
+            species_qname=sp_qname,
+            parent_qname=parent_qname,
+            seq=0,
+        )
+
+    def _count_instances(
+        self, species_arg: Any, pred: Optional[ComparisonExpr] = None, depth: int = 0
+    ) -> int:
         sp_qname = self._resolve_dynamic_species(species_arg, "Count")
-        return len(self.live_instances.get(sp_qname, ()))
+        live_list = self.live_instances.get(sp_qname, ())
+        if pred is None:
+            return len(live_list)
+        return sum(
+            1 for inst_qname in live_list
+            if self._eval_species_predicate(inst_qname, pred, depth=depth)
+        )
 
     def _list_instances(self, species_arg: Any) -> List[InstanceRef]:
         sp_qname = self._resolve_dynamic_species(species_arg, "Instances")
@@ -3075,6 +3562,10 @@ class Interpreter:
             )
         live_list = self.live_instances.get(ref_val.species_qname, [])
         if ref_val.qname in self.despawned_instances or ref_val.qname not in live_list:
+            if ref_val.seq == 0:
+                raise RuntimeError(
+                    f"[Dynamic] Dead Reference Error: cannot call mapping '{method_name}' on absent reference '{ref_val.qname}'"
+                )
             raise RuntimeError(
                 f"[Dynamic] Dead Reference Error: cannot call mapping '{method_name}' on despawned instance '{ref_val.qname}'"
             )
@@ -3087,7 +3578,85 @@ class Interpreter:
             target_qname, call_args, depth + 1, instance_qname=ref_val.qname
         )
 
-    def _evaluate_arg(self, arg: Any, depth: int = 0) -> Any:
+    def _eval_num_operand(
+        self, expr: Any, op: str, line: int, col: int, depth: int = 0
+    ) -> float:
+        val = self._evaluate_arg(expr, depth=depth, in_arith=True)
+        num = self._try_float(val)
+        if num is None or math.isnan(num):
+            raise RuntimeError(
+                f"[Numeric] Evaluation Error: non-numeric operand {_format_value(val)!r} "
+                f"for '{op}' at {line}:{col}"
+            )
+        return num
+
+    def _eval_comparison(self, expr: ComparisonExpr, depth: int = 0) -> bool:
+        lv = self._evaluate_arg(expr.left, depth=depth, in_arith=True)
+        rv = self._evaluate_arg(expr.right, depth=depth, in_arith=True)
+        lf = self._try_float(lv)
+        rf = self._try_float(rv)
+        if expr.op in ('<', '>', '<=', '>='):
+            if lf is None or rf is None or math.isnan(lf) or math.isnan(rf):
+                raise RuntimeError(
+                    f"[Comparison] Evaluation Error: non-numeric operand for '{expr.op}' "
+                    f"at {expr.line}:{expr.column}"
+                )
+            if expr.op == '<':
+                return lf < rf
+            if expr.op == '>':
+                return lf > rf
+            if expr.op == '<=':
+                return lf <= rf
+            return lf >= rf
+        if expr.op in ('=', '!='):
+            if lf is not None and rf is not None:
+                eq = (lf == rf)
+            elif isinstance(lv, bool) != isinstance(rv, bool):
+                eq = False
+            else:
+                lv_cmp = str(lv) if isinstance(lv, QuantumState) else lv
+                rv_cmp = str(rv) if isinstance(rv, QuantumState) else rv
+                eq = (lv_cmp == rv_cmp)
+            return eq if expr.op == '=' else not eq
+        raise RuntimeError(
+            f"[Comparison] Unknown operator '{expr.op}' at {expr.line}:{expr.column}"
+        )
+
+    def _evaluate_arg(self, arg: Any, depth: int = 0, in_arith: bool = False) -> Any:
+        if isinstance(arg, ComparisonExpr):
+            return self._eval_comparison(arg, depth=depth)
+        if isinstance(arg, BinaryExpr):
+            lf = self._eval_num_operand(arg.left, arg.op, arg.line, arg.column, depth=depth)
+            rf = self._eval_num_operand(arg.right, arg.op, arg.line, arg.column, depth=depth)
+            if arg.op == '+':
+                res = lf + rf
+            elif arg.op == '-':
+                res = lf - rf
+            elif arg.op == '*':
+                res = lf * rf
+            elif arg.op == '/':
+                if rf == 0.0:
+                    raise RuntimeError(
+                        f"[Numeric] Division by zero at {arg.line}:{arg.column}"
+                    )
+                res = lf / rf
+            else:
+                raise RuntimeError(
+                    f"[Numeric] Unknown operator '{arg.op}' at {arg.line}:{arg.column}"
+                )
+            if not math.isfinite(res):
+                raise RuntimeError(
+                    f"[Numeric] Arithmetic overflow (non-finite result) at {arg.line}:{arg.column}"
+                )
+            return _normalize_number(res)
+        if isinstance(arg, UnaryExpr):
+            vf = self._eval_num_operand(arg.operand, arg.op, arg.line, arg.column, depth=depth)
+            res = -vf
+            if not math.isfinite(res):
+                raise RuntimeError(
+                    f"[Numeric] Arithmetic overflow (non-finite result) at {arg.line}:{arg.column}"
+                )
+            return _normalize_number(res)
         if isinstance(arg, MappingCall):
             if arg.name == 'spawn':
                 return self._spawn_instance(
@@ -3100,34 +3669,44 @@ class Interpreter:
                 self._despawn_instance(ref_val, depth=depth)
                 return None
             if arg.name == 'count_of':
-                return self._count_instances(arg.args[0] if arg.args else None)
+                return self._count_instances(
+                    arg.args[0] if arg.args else None,
+                    arg.args[1] if len(arg.args) >= 2 else None,
+                    depth=depth,
+                )
+            if arg.name == 'select_one':
+                return self._select_one_instance(
+                    arg.args[0] if arg.args else None,
+                    arg.args[1] if len(arg.args) >= 2 else None,
+                    depth=depth,
+                )
             if arg.name == 'instances_of':
                 return self._list_instances(arg.args[0] if arg.args else None)
             if arg.name == 'for_each':
                 self._for_each_instances(arg.args, depth=depth)
                 return None
             if arg.name == 'pair':
-                v1 = self._evaluate_arg(arg.args[0], depth=depth)
-                v2 = self._evaluate_arg(arg.args[1], depth=depth)
+                v1 = self._evaluate_arg(arg.args[0], depth=depth, in_arith=in_arith)
+                v2 = self._evaluate_arg(arg.args[1], depth=depth, in_arith=in_arith)
                 return Pair(v1, v2)
             if arg.name == 'fst':
-                v = self._evaluate_arg(arg.args[0], depth=depth)
+                v = self._evaluate_arg(arg.args[0], depth=depth, in_arith=in_arith)
                 return v.left if isinstance(v, Pair) else v
             if arg.name == 'snd':
-                v = self._evaluate_arg(arg.args[0], depth=depth)
+                v = self._evaluate_arg(arg.args[0], depth=depth, in_arith=in_arith)
                 return v.right if isinstance(v, Pair) else v
             if arg.name in self.stdlib_symbols:
-                call_args = [self._evaluate_arg(a, depth=depth) for a in arg.args]
+                call_args = [self._evaluate_arg(a, depth=depth, in_arith=in_arith) for a in arg.args]
                 if arg.name == 'token':
                     if len(call_args) == 2:
-                        return f"TOKEN({call_args[0]}: {call_args[1]})"
-                    return f"TOKEN({call_args[0]})"
+                        return f"TOKEN({_format_value(call_args[0])}: {_format_value(call_args[1])})"
+                    return f"TOKEN({_format_value(call_args[0])})"
                 if arg.name == 'init_pos':
                     if len(call_args) >= 3:
                         return {'line': call_args[0], 'column': call_args[1], 'offset': call_args[2]}
                     return {'line': 1, 'column': 0, 'offset': 0}
                 if arg.name == 'read_char':
-                    s = str(call_args[0])
+                    s = _format_value(call_args[0])
                     if s:
                         return Pair(s[1:], s[0])
                     return Pair("", "")
@@ -3135,18 +3714,18 @@ class Interpreter:
                     pos_pair = call_args[0]
                     if isinstance(pos_pair, Pair):
                         pos = pos_pair.left
-                        char = str(pos_pair.right).strip('"')
+                        char = _format_value(pos_pair.right).strip('"')
                         if isinstance(pos, dict):
                             new_pos = pos.copy()
-                            new_pos['offset'] = float(new_pos.get('offset', 0)) + 1
+                            new_pos['offset'] = _normalize_number(float(new_pos.get('offset', 0)) + 1)
                             if char == '\\n' or char == '\n':
-                                new_pos['line'] = float(new_pos.get('line', 1)) + 1
+                                new_pos['line'] = _normalize_number(float(new_pos.get('line', 1)) + 1)
                                 new_pos['column'] = 0
                             else:
-                                new_pos['column'] = float(new_pos.get('column', 0)) + 1
+                                new_pos['column'] = _normalize_number(float(new_pos.get('column', 0)) + 1)
                             return new_pos
                         try:
-                            return float(pos) + 1
+                            return _normalize_number(float(pos) + 1)
                         except Exception:
                             pass
                     return 0
@@ -3154,19 +3733,30 @@ class Interpreter:
             ref_call = self._try_resolve_ref_call(arg.name)
             if ref_call is not None:
                 recv_name, method_name = ref_call
-                eval_args = [self._evaluate_arg(a, depth=depth) for a in arg.args]
+                eval_args = [self._evaluate_arg(a, depth=depth, in_arith=in_arith) for a in arg.args]
                 return self._invoke_ref_method(recv_name, method_name, eval_args, depth)
             target_qname = self._resolve_mapping_qname(arg.name)
             if target_qname is not None:
+                call_depth = (depth + 1) if in_arith else 0
                 return self.execute_MappingDef(
-                    target_qname, [self._evaluate_arg(a, depth=depth) for a in arg.args]
+                    target_qname,
+                    [self._evaluate_arg(a, depth=depth, in_arith=in_arith) for a in arg.args],
+                    depth=call_depth,
                 )
             return arg.name
+        if isinstance(arg, NumberLitStr):
+            return _normalize_number(float(arg))
         if isinstance(arg, LiteralStr):
             return str(arg)
         if isinstance(arg, str):
             res = self._resolve_var(arg)
-            return res if res is not None else arg
+            if res is not None:
+                return res
+            if arg == 'true':
+                return True
+            if arg == 'false':
+                return False
+            return arg
         return arg
 
     def _execute_container(self, node: ASTNode, label: str):
@@ -3213,7 +3803,7 @@ class Interpreter:
         if type_name == 'Number':
             if not isinstance(val, bool):
                 try:
-                    return float(val)
+                    return _normalize_number(float(val))
                 except Exception:
                     pass
             return val
@@ -3222,7 +3812,7 @@ class Interpreter:
                 return val
             return val == 'true'
         if type_name == 'String':
-            return str(val).strip('"')
+            return _format_value(val).strip('"')
         return val
 
     def _update_own_property(self, target: str, val: Any) -> Optional[Tuple[str, str, Any, Any]]:
@@ -3254,13 +3844,17 @@ class Interpreter:
         props[local_prop] = coerced
         return (f"{self.current_space}.{local_prop}", local_prop, old_val, coerced)
 
-    def execute_PropertyDef(self, node: PropertyDef):
+    def execute_PropertyDef(self, node: PropertyDef, depth: int = 0):
         val = node.default
-        if isinstance(val, MappingCall):
-            val = self._evaluate_arg(val)
+        if isinstance(val, (MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr, NumberLitStr)):
+            val = self._evaluate_arg(val, depth=depth)
+        elif isinstance(val, str) and not isinstance(val, LiteralStr):
+            resolved = self._resolve_var(val)
+            if resolved is not None:
+                val = resolved
 
         val = self._coerce_property_value(node.type.name, val)
-        print(f"  [Init] Property '{node.name}' set to: {val}")
+        print(f"  [Init] Property '{node.name}' set to: {_format_value(val)}")
         return val
 
     def execute_MappingDef(
@@ -3298,18 +3892,20 @@ class Interpreter:
         prev_species = self.current_species
         prev_mapping = self.current_mapping
         prev_locals = self.current_locals
+        prev_pred = self._predicate_props
         exec_space = instance_qname if instance_qname is not None else owner
         self.current_space = exec_space
         self.current_species = owner if instance_qname is not None else None
         self.current_mapping = qname
         self.current_locals = {}
+        self._predicate_props = None
         try:
             if args and node.params:
                 for i, p in enumerate(node.params):
                     if i < len(args):
                         self.current_locals[p.name] = args[i]
             for prop in node.properties:
-                self.current_locals[prop.name] = self.execute(prop)
+                self.current_locals[prop.name] = self.execute_PropertyDef(prop, depth=depth)
             self._check_invariants(node.invariants)
             res = self.execute_path(node.path, depth, args[0] if args else None)
             local_names = {p.name for p in node.params} | {prop.name for prop in node.properties}
@@ -3324,6 +3920,7 @@ class Interpreter:
             self.current_species = prev_species
             self.current_mapping = prev_mapping
             self.current_locals = prev_locals
+            self._predicate_props = prev_pred
 
     def execute_path(self, path: List[Any], depth: int, cv: Any = None):
         ind = "  " * (depth + 1)
@@ -3333,11 +3930,18 @@ class Interpreter:
                 updated = self._update_own_property(step.target, new_val)
                 if updated is not None:
                     prop_qname, local_prop, old_val, coerced_val = updated
-                    print(f"{ind}  [Update] {prop_qname}: {old_val} -> {coerced_val}")
-                    print(f"{ind}  -> Step: {local_prop} := {coerced_val} (out: {cv})")
+                    print(f"{ind}  [Update] {prop_qname}: {_format_value(old_val)} -> {_format_value(coerced_val)}")
+                    print(f"{ind}  -> Step: {local_prop} := {_format_value(coerced_val)} (out: {_format_value(cv)})")
                 else:
                     display_target = _display_local_name(step.target)
-                    print(f"{ind}  -> Step: {display_target} := {new_val} (out: {cv})")
+                    print(f"{ind}  -> Step: {display_target} := {_format_value(new_val)} (out: {_format_value(cv)})")
+            elif isinstance(step, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+                cv = self._evaluate_arg(step, depth=depth, in_arith=True)
+                display_sn = _format_value_or_call(step)
+                print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
+            elif isinstance(step, NumberLitStr):
+                cv = _normalize_number(float(step))
+                print(f"{ind}  -> Step: {str(step)} (out: {_format_value(cv)})")
             elif isinstance(step, LambdaMapping):
                 prev_locals = self.current_locals
                 self.current_locals = {}
@@ -3346,14 +3950,20 @@ class Interpreter:
                 finally:
                     self.current_locals = prev_locals
             elif isinstance(step, MatchExpr):
-                val = self._resolve_var(step.target)
-                if val is None:
-                    if step.target == 'fst' and isinstance(cv, Pair):
-                        val = cv.left
-                    elif step.target == 'snd' and isinstance(cv, Pair):
-                        val = cv.right
+                if isinstance(step.target, ComparisonExpr):
+                    val = self._eval_comparison(step.target, depth=depth)
+                else:
+                    val = self._resolve_var(step.target)
+                    if val is None:
+                        if step.target == 'fst' and isinstance(cv, Pair):
+                            val = cv.left
+                        elif step.target == 'snd' and isinstance(cv, Pair):
+                            val = cv.right
 
-                tv = str(val).strip('"')
+                if isinstance(val, bool):
+                    tv = "true" if val else "false"
+                else:
+                    tv = _format_value(val).strip('"')
                 for case in step.cases:
                     cv_str = str(case.value).strip('"')
                     if tv == cv_str or cv_str == '_':
@@ -3371,24 +3981,36 @@ class Interpreter:
                         step.args[1:] if len(step.args) > 1 else None,
                         depth=depth,
                     )
-                    print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
                     continue
                 if is_call and sn == 'despawn':
                     ref_val = self._evaluate_arg(step.args[0], depth=depth) if step.args else None
                     self._despawn_instance(ref_val, depth=depth)
-                    print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
                     continue
                 if is_call and sn == 'count_of':
-                    cv = self._count_instances(step.args[0] if step.args else None)
-                    print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                    cv = self._count_instances(
+                        step.args[0] if step.args else None,
+                        step.args[1] if len(step.args) >= 2 else None,
+                        depth=depth,
+                    )
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
+                    continue
+                if is_call and sn == 'select_one':
+                    cv = self._select_one_instance(
+                        step.args[0] if step.args else None,
+                        step.args[1] if len(step.args) >= 2 else None,
+                        depth=depth,
+                    )
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
                     continue
                 if is_call and sn == 'instances_of':
                     cv = self._list_instances(step.args[0] if step.args else None)
-                    print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
                     continue
                 if is_call and sn == 'for_each':
                     self._for_each_instances(step.args, depth=depth)
-                    print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                    print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
                     continue
 
                 resolved_var = None if is_call else self._resolve_var(sn)
@@ -3398,12 +4020,12 @@ class Interpreter:
                     if isinstance(cv, Pair):
                         cv = cv.left
                     else:
-                        print(f"{ind}  [Error] fst on non-pair: {cv}")
+                        print(f"{ind}  [Error] fst on non-pair: {_format_value(cv)}")
                 elif sn == 'snd':
                     if isinstance(cv, Pair):
                         cv = cv.right
                     else:
-                        print(f"{ind}  [Error] snd on non-pair: {cv}")
+                        print(f"{ind}  [Error] snd on non-pair: {_format_value(cv)}")
                 elif sn == 'pair':
                     cv = Pair(
                         self._evaluate_arg(step.args[0], depth=depth),
@@ -3437,10 +4059,13 @@ class Interpreter:
                             )
                             cv = self.execute_MappingDef(target_qname, ca, depth + 1)
                         elif self._is_declared_unknown(sn):
-                            pass  # Axiom 8: declared unknown passes cv through unchanged
+                            if is_call and step.args:
+                                for a in step.args:
+                                    self._evaluate_arg(a, depth=depth)
+                            # Axiom 8: declared unknown passes cv through unchanged
                         elif sn in self.stdlib_symbols:
                             call_node = step if is_call else MappingCall(sn, [cv] if cv is not None else [])
                             cv = self._evaluate_arg(call_node, depth=depth)
 
-                print(f"{ind}  -> Step: {display_sn} (out: {cv})")
+                print(f"{ind}  -> Step: {display_sn} (out: {_format_value(cv)})")
         return cv

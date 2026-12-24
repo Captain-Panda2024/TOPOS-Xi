@@ -20,14 +20,14 @@ from typing import Any, Dict, FrozenSet, List, Optional, Set
 try:
     from .ast_nodes import (
         LiteralStr, TypeExpr, PropertyDef, InvariantDecl, Parameter, NamedArg, MappingCall,
-        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl,
-        ShapeDef, SpaceDef,
+        BinaryExpr, ComparisonExpr, UnaryExpr, PropertyUpdate, LambdaMapping, MatchCase, MatchExpr,
+        MappingDef, UnknownDecl, ShapeDef, SpaceDef,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
     from ast_nodes import (
         LiteralStr, TypeExpr, PropertyDef, InvariantDecl, Parameter, NamedArg, MappingCall,
-        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl,
-        ShapeDef, SpaceDef,
+        BinaryExpr, ComparisonExpr, UnaryExpr, PropertyUpdate, LambdaMapping, MatchCase, MatchExpr,
+        MappingDef, UnknownDecl, ShapeDef, SpaceDef,
     )
 
 
@@ -114,14 +114,34 @@ class IRNamedArg(IRNode):
 @dataclass
 class Call(IRNode):
     name: str
-    args: List[Any] = field(default_factory=list)  # List[str | Call | IRNamedArg]
+    args: List[Any] = field(default_factory=list)  # List[str | Call | IRBinaryExpr | IRUnaryExpr | IRNamedArg]
     explicit_call: bool = False
+
+
+@dataclass
+class IRBinaryExpr(IRNode):
+    op: str
+    left: Any
+    right: Any
+
+
+@dataclass
+class IRComparisonExpr(IRNode):
+    op: str
+    left: Any
+    right: Any
+
+
+@dataclass
+class IRUnaryExpr(IRNode):
+    op: str
+    operand: Any
 
 
 @dataclass
 class StateUpdate(IRNode):
     target: str
-    value: Any  # str | Call
+    value: Any  # str | Call | IRBinaryExpr | IRUnaryExpr
 
 
 @dataclass
@@ -132,7 +152,7 @@ class BranchCase(IRNode):
 
 @dataclass
 class Branch(IRNode):
-    target: str
+    target: Any  # str or IRComparisonExpr
     cases: List[BranchCase] = field(default_factory=list)
 
 
@@ -165,6 +185,7 @@ class Transition(IRNode):
 class IRUnknown(IRNode):
     name: str
     qualified_name: Optional[str] = None
+    params: List[StateDecl] = field(default_factory=list)
 
 
 @dataclass
@@ -220,17 +241,44 @@ def _input_type_from_params(params: List[Parameter]) -> Optional[str]:
     return ", ".join(format_type(p.type) for p in params)
 
 
+def _convert_expr(expr: Any) -> Any:
+    if isinstance(expr, MappingCall):
+        return _convert_call(expr)
+    if isinstance(expr, BinaryExpr):
+        return IRBinaryExpr(
+            op=expr.op,
+            left=_convert_expr(expr.left),
+            right=_convert_expr(expr.right),
+            line=expr.line,
+            column=expr.column,
+        )
+    if isinstance(expr, ComparisonExpr):
+        return IRComparisonExpr(
+            op=expr.op,
+            left=_convert_expr(expr.left),
+            right=_convert_expr(expr.right),
+            line=expr.line,
+            column=expr.column,
+        )
+    if isinstance(expr, UnaryExpr):
+        return IRUnaryExpr(
+            op=expr.op,
+            operand=_convert_expr(expr.operand),
+            line=expr.line,
+            column=expr.column,
+        )
+    return expr
+
+
 def _convert_arg(arg: Any) -> Any:
     if isinstance(arg, NamedArg):
         return IRNamedArg(
             name=arg.name,
-            value=_convert_call(arg.value) if isinstance(arg.value, MappingCall) else arg.value,
+            value=_convert_expr(arg.value),
             line=arg.line,
             column=arg.column,
         )
-    if isinstance(arg, MappingCall):
-        return _convert_call(arg)
-    return arg
+    return _convert_expr(arg)
 
 
 def _convert_call(node: MappingCall) -> Call:
@@ -241,11 +289,7 @@ def _convert_call(node: MappingCall) -> Call:
 
 
 def _convert_property(prop: PropertyDef, owner_qname: Optional[str] = None) -> StateDecl:
-    default = (
-        _convert_call(prop.default)
-        if isinstance(prop.default, MappingCall)
-        else prop.default
-    )
+    default = _convert_expr(prop.default)
     qname = prop.qualified_name or (f"{owner_qname}.{prop.name}" if owner_qname else None)
     return StateDecl(
         name=prop.name,
@@ -274,8 +318,10 @@ def _convert_steps(steps: List[Any], fallback_line: int, fallback_col: int) -> L
     for step in steps:
         if isinstance(step, MappingCall):
             out.append(_convert_call(step))
+        elif isinstance(step, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+            out.append(_convert_expr(step))
         elif isinstance(step, PropertyUpdate):
-            val = _convert_call(step.value) if isinstance(step.value, MappingCall) else step.value
+            val = _convert_expr(step.value)
             out.append(StateUpdate(
                 target=step.target,
                 value=val,
@@ -293,7 +339,7 @@ def _convert_steps(steps: List[Any], fallback_line: int, fallback_col: int) -> L
                 for case in step.cases
             ]
             out.append(Branch(
-                target=step.target,
+                target=_convert_expr(step.target),
                 cases=cases,
                 line=step.line,
                 column=step.column,
@@ -324,9 +370,7 @@ def _convert_steps(steps: List[Any], fallback_line: int, fallback_col: int) -> L
 
 
 def _convert_invariant_val(val: Any) -> Any:
-    if isinstance(val, MappingCall):
-        return _convert_call(val)
-    return val
+    return _convert_expr(val)
 
 
 def _convert_invariant(inv: InvariantDecl) -> IRInvariant:
@@ -372,6 +416,7 @@ def _convert_unknown(unk: UnknownDecl, parent_qname: str) -> IRUnknown:
     return IRUnknown(
         name=unk.name,
         qualified_name=qname,
+        params=[_convert_param(p, qname) for p in unk.params],
         line=unk.line,
         column=unk.column,
     )
@@ -458,6 +503,8 @@ def ir_to_jsonable(ir: Any) -> Any:
                 continue
             if f.name == "transitions" and isinstance(ir, Transition) and not val:
                 continue
+            if f.name == "params" and isinstance(ir, IRUnknown) and not val:
+                continue
             if f.name == "explicit_call":
                 continue
             if f.name in ("is_boundary", "is_dynamic", "is_observation", "boundary_only") and not val:
@@ -492,6 +539,26 @@ def _normalize_ast_arg(arg: Any) -> Any:
             "name": arg.name,
             "args": [_normalize_ast_arg(a) for a in arg.args],
         }
+    if isinstance(arg, BinaryExpr):
+        return {
+            "kind": "binary",
+            "op": arg.op,
+            "left": _normalize_ast_arg(arg.left),
+            "right": _normalize_ast_arg(arg.right),
+        }
+    if isinstance(arg, ComparisonExpr):
+        return {
+            "kind": "comparison",
+            "op": arg.op,
+            "left": _normalize_ast_arg(arg.left),
+            "right": _normalize_ast_arg(arg.right),
+        }
+    if isinstance(arg, UnaryExpr):
+        return {
+            "kind": "unary",
+            "op": arg.op,
+            "operand": _normalize_ast_arg(arg.operand),
+        }
     return arg
 
 
@@ -505,6 +572,8 @@ def normalize_ast_path(path: List[Any]) -> List[Dict[str, Any]]:
                 "name": step.name,
                 "args": [_normalize_ast_arg(a) for a in step.args],
             })
+        elif isinstance(step, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+            result.append(_normalize_ast_arg(step))
         elif isinstance(step, PropertyUpdate):
             result.append({
                 "kind": "update",
@@ -514,7 +583,7 @@ def normalize_ast_path(path: List[Any]) -> List[Dict[str, Any]]:
         elif isinstance(step, MatchExpr):
             result.append({
                 "kind": "match",
-                "target": step.target,
+                "target": _normalize_ast_arg(step.target),
                 "cases": [
                     {"value": c.value, "path": normalize_ast_path(c.path)}
                     for c in step.cases
@@ -585,6 +654,26 @@ def _reconstruct_ir_arg(arg: Any) -> Any:
             "name": arg.name,
             "args": [_reconstruct_ir_arg(a) for a in arg.args],
         }
+    if isinstance(arg, IRBinaryExpr):
+        return {
+            "kind": "binary",
+            "op": arg.op,
+            "left": _reconstruct_ir_arg(arg.left),
+            "right": _reconstruct_ir_arg(arg.right),
+        }
+    if isinstance(arg, IRComparisonExpr):
+        return {
+            "kind": "comparison",
+            "op": arg.op,
+            "left": _reconstruct_ir_arg(arg.left),
+            "right": _reconstruct_ir_arg(arg.right),
+        }
+    if isinstance(arg, IRUnaryExpr):
+        return {
+            "kind": "unary",
+            "op": arg.op,
+            "operand": _reconstruct_ir_arg(arg.operand),
+        }
     return arg
 
 
@@ -597,6 +686,8 @@ def _reconstruct_ir_steps(steps: List[IRNode]) -> List[Dict[str, Any]]:
                 "name": step.name,
                 "args": [_reconstruct_ir_arg(a) for a in step.args],
             })
+        elif isinstance(step, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+            result.append(_reconstruct_ir_arg(step))
         elif isinstance(step, StateUpdate):
             result.append({
                 "kind": "update",
@@ -606,7 +697,7 @@ def _reconstruct_ir_steps(steps: List[IRNode]) -> List[Dict[str, Any]]:
         elif isinstance(step, Branch):
             result.append({
                 "kind": "match",
-                "target": step.target,
+                "target": _reconstruct_ir_arg(step.target),
                 "cases": [
                     {"value": c.value, "path": _reconstruct_ir_steps(c.steps)}
                     for c in step.cases
@@ -680,6 +771,7 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
     dynamic_shape_parents: Dict[str, str] = {}
     container_dynamic_shapes: Dict[str, Dict[str, str]] = {}
     species_mappings: Dict[str, FrozenSet[str]] = {}
+    species_props: Dict[str, FrozenSet[str]] = {}
     qualified_mappings: Set[str] = set()
     qualified_mapping_outputs: Dict[str, Optional[str]] = {}
     qualified_unknowns: Dict[str, IRUnknown] = {}
@@ -715,6 +807,7 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                 species_mappings[sh_qname] = frozenset(
                     tr.name for tr in sh.transitions if tr.name is not None
                 )
+                species_props[sh_qname] = frozenset(st.name for st in sh.states)
         container_dynamic_shapes[qname] = dyn_map
         u_map: Dict[str, IRUnknown] = {}
         for unk in container.unknowns:
@@ -819,6 +912,28 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                 ref_var_species, list_ref_var_species,
             )
             return
+        if isinstance(arg, (IRBinaryExpr, IRComparisonExpr)):
+            check_arg_expr(
+                container_name, owner_container, mapping_name, arg.left,
+                arg.line or fallback_line, arg.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+            check_arg_expr(
+                container_name, owner_container, mapping_name, arg.right,
+                arg.line or fallback_line, arg.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+            return
+        if isinstance(arg, IRUnaryExpr):
+            check_arg_expr(
+                container_name, owner_container, mapping_name, arg.operand,
+                arg.line or fallback_line, arg.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+            return
         if isinstance(arg, Call):
             check_call(
                 container_name, owner_container, mapping_name, arg,
@@ -894,13 +1009,66 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                     "column": call.column,
                 })
                 return
-            if call.name in ("count_of", "instances_of"):
+            if call.name == "instances_of":
                 sp_q = (
                     resolve_owned_species_arg(call.args[0], owner_container)
                     if (call.explicit_call and len(call.args) == 1)
                     else None
                 )
                 if sp_q is not None:
+                    return
+                unresolved.append({
+                    "kind": "undeclared",
+                    "space": container_name,
+                    "mapping": mapping_name,
+                    "step": call.name,
+                    "qualified_name": None,
+                    "declared": False,
+                    "line": call.line,
+                    "column": call.column,
+                })
+                return
+            if call.name == "count_of":
+                sp_q = (
+                    resolve_owned_species_arg(call.args[0], owner_container)
+                    if (call.explicit_call and 1 <= len(call.args) <= 2)
+                    else None
+                )
+                if sp_q is not None:
+                    if len(call.args) == 2:
+                        pred_vars = local_vars | species_props.get(sp_q, frozenset())
+                        check_arith_expr(
+                            container_name, owner_container, mapping_name, call.args[1],
+                            call.line, call.column,
+                            local_mappings, pred_vars, local_shapes, local_unknowns,
+                            ref_var_species, list_ref_var_species,
+                        )
+                    return
+                unresolved.append({
+                    "kind": "undeclared",
+                    "space": container_name,
+                    "mapping": mapping_name,
+                    "step": call.name,
+                    "qualified_name": None,
+                    "declared": False,
+                    "line": call.line,
+                    "column": call.column,
+                })
+                return
+            if call.name == "select_one":
+                sp_q = (
+                    resolve_owned_species_arg(call.args[0], owner_container)
+                    if (call.explicit_call and len(call.args) == 2)
+                    else None
+                )
+                if sp_q is not None:
+                    pred_vars = local_vars | species_props.get(sp_q, frozenset())
+                    check_arith_expr(
+                        container_name, owner_container, mapping_name, call.args[1],
+                        call.line, call.column,
+                        local_mappings, pred_vars, local_shapes, local_unknowns,
+                        ref_var_species, list_ref_var_species,
+                    )
                     return
                 unresolved.append({
                     "kind": "undeclared",
@@ -1063,6 +1231,56 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                 ref_var_species, list_ref_var_species,
             )
 
+    def check_arith_expr(
+        container_name: str,
+        owner_container: Optional[str],
+        mapping_name: str,
+        expr: Any,
+        fallback_line: int,
+        fallback_col: int,
+        local_mappings: FrozenSet[str],
+        local_vars: FrozenSet[str],
+        local_shapes: FrozenSet[str],
+        local_unknowns: Dict[str, IRUnknown],
+        ref_var_species: Dict[str, str],
+        list_ref_var_species: Dict[str, str],
+    ) -> None:
+        if isinstance(expr, (IRBinaryExpr, IRComparisonExpr)):
+            check_arith_expr(
+                container_name, owner_container, mapping_name, expr.left,
+                expr.line or fallback_line, expr.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+            check_arith_expr(
+                container_name, owner_container, mapping_name, expr.right,
+                expr.line or fallback_line, expr.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+        elif isinstance(expr, IRUnaryExpr):
+            check_arith_expr(
+                container_name, owner_container, mapping_name, expr.operand,
+                expr.line or fallback_line, expr.column or fallback_col,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+        elif isinstance(expr, Call):
+            check_call(
+                container_name, owner_container, mapping_name, expr,
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+        elif isinstance(expr, str) and not isinstance(expr, LiteralStr):
+            e_line = getattr(expr, "line", 0) or fallback_line
+            e_col = getattr(expr, "column", 0) or fallback_col
+            check_call(
+                container_name, owner_container, mapping_name,
+                Call(name=expr, args=[], line=e_line, column=e_col),
+                local_mappings, local_vars, local_shapes, local_unknowns,
+                ref_var_species, list_ref_var_species,
+            )
+
     def walk_steps(
         container_name: str,
         owner_container: Optional[str],
@@ -1080,6 +1298,13 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
             if isinstance(step, Call):
                 check_call(
                     container_name, owner_container, mapping_name, step,
+                    local_mappings, local_vars, local_shapes, local_unknowns,
+                    ref_var_species, list_ref_var_species,
+                )
+            elif isinstance(step, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+                check_arith_expr(
+                    container_name, owner_container, mapping_name, step,
+                    step.line, step.column,
                     local_mappings, local_vars, local_shapes, local_unknowns,
                     ref_var_species, list_ref_var_species,
                 )
@@ -1105,7 +1330,14 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                         "line": step.line,
                         "column": step.column,
                     })
-                if isinstance(step.value, Call):
+                if isinstance(step.value, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+                    check_arith_expr(
+                        container_name, owner_container, mapping_name, step.value,
+                        step.line, step.column,
+                        local_mappings, local_vars, local_shapes, local_unknowns,
+                        ref_var_species, list_ref_var_species,
+                    )
+                elif isinstance(step.value, Call):
                     check_call(
                         container_name, owner_container, mapping_name, step.value,
                         local_mappings, local_vars, local_shapes, local_unknowns,
@@ -1121,6 +1353,13 @@ def collect_unresolved(ir: IRProgram) -> List[Dict[str, Any]]:
                         ref_var_species, list_ref_var_species,
                     )
             elif isinstance(step, Branch):
+                if isinstance(step.target, IRComparisonExpr):
+                    check_arith_expr(
+                        container_name, owner_container, mapping_name, step.target,
+                        step.target.line or step.line, step.target.column or step.column,
+                        local_mappings, local_vars, local_shapes, local_unknowns,
+                        ref_var_species, list_ref_var_species,
+                    )
                 for case in step.cases:
                     walk_steps(
                         container_name, owner_container, mapping_name, case.steps,

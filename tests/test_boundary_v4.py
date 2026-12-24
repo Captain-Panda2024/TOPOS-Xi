@@ -395,7 +395,7 @@ space World {
         p_run = _run_cli("run", src_pure, wd, "pure_obs.topology")
         assert p_run.returncode == 0, p_run.stdout + p_run.stderr
         py_rt = _extract_runtime(p_run.stdout)
-        assert "(K, ((1.0, clear), (2.0, clear)))" in py_rt, py_rt
+        assert "(K, ((1, clear), (2, clear)))" in py_rt, py_rt
 
         p_c = _run_cli("c", src_pure, wd, "pure_obs.topology")
         assert p_c.returncode == 0 and p_c.stderr == "", p_c.stderr
@@ -1016,11 +1016,11 @@ space World {
         # CLI run with boundary shape entries MUST succeed
         p_obs = _run_cli("run", src_with_boundary, wd, "entry_b.topology", extra_args=["--entry", "World.Keeper.observe"])
         assert p_obs.returncode == 0, p_obs.stdout + p_obs.stderr
-        assert "-> Step: g (out: 100.0)" in p_obs.stdout, p_obs.stdout
+        assert "-> Step: g (out: 100)" in p_obs.stdout, p_obs.stdout
 
         p_spend = _run_cli("run", src_with_boundary, wd, "entry_b.topology", extra_args=["--entry", "World.Keeper.spend_gold"])
         assert p_spend.returncode == 0, p_spend.stdout + p_spend.stderr
-        assert "[Update] World.Vault.gold: 100.0 -> 50.0" in p_spend.stdout, p_spend.stdout
+        assert "[Update] World.Vault.gold: 100 -> 50" in p_spend.stdout, p_spend.stdout
 
         # Direct Python Interpreter API enforces the exact same runtime entry rule
         ast = Parser(Lexer(src_with_boundary).tokenize()).parse_program()
@@ -1034,9 +1034,9 @@ space World {
                 interp.execute(n)
 
             # Direct calls to boundary shape mappings succeed (and their internal calls succeed)
-            assert interp.execute_MappingDef("World.Keeper.observe") == "100.0"
+            assert interp.execute_MappingDef("World.Keeper.observe") == "100"
             assert interp.execute_MappingDef("World.Keeper.spend_gold") == 50.0
-            assert interp.execute_MappingDef("World.Keeper.observe") == "50.0"
+            assert interp.execute_MappingDef("World.Keeper.observe") == "50"
 
             # Direct calls to non-boundary mappings are rejected at runtime
             for bad_qname in ("World.main", "World.tick", "World.Vault.spend", "World.Vault.internal_ping", "World.Keeper.observe.sub"):
@@ -1203,10 +1203,10 @@ space MiniTank {
         p_g_run = _run_cli("run", src_game, wd, "game.topology")
         assert p_g_run.returncode == 0, p_g_run.stdout + p_g_run.stderr
         py_g_rt = _extract_runtime(p_g_run.stdout)
-        assert "(Keeper, (8.0, 3.0))" in py_g_rt
-        assert "[Update] MiniTank.water: 8.0 -> 10.0" in py_g_rt
-        assert "[Update] MiniTank.Fish.hunger: 3.0 -> 0.0" in py_g_rt
-        assert "(Keeper, (10.0, 0.0))" in py_g_rt
+        assert "(Keeper, (8, 3))" in py_g_rt
+        assert "[Update] MiniTank.water: 8 -> 10" in py_g_rt
+        assert "[Update] MiniTank.Fish.hunger: 3 -> 0" in py_g_rt
+        assert "(Keeper, (10, 0))" in py_g_rt
 
         p_g_c = _run_cli("c", src_game, wd, "game.topology")
         assert p_g_c.returncode == 0 and p_g_c.stderr == ""
@@ -1229,7 +1229,7 @@ space MiniTank {
         p_a_run = _run_cli("run", src_aquadome, wd, "aquadome.topology")
         assert p_a_run.returncode == 0, p_a_run.stdout + p_a_run.stderr
         py_a_rt = _extract_runtime(p_a_run.stdout)
-        assert "(Keeper, (8.0, 3.0))" in py_a_rt
+        assert "(Keeper, (8, 3))" in py_a_rt
         assert "[Update]" not in py_a_rt
 
         p_a_c = _run_cli("c", src_aquadome, wd, "aquadome.topology")

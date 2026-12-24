@@ -95,13 +95,33 @@ class NamedArg(ASTNode):
 @dataclass
 class MappingCall(ASTNode):
     name: str
-    args: List[Any]  # str, MappingCall, or NamedArg
+    args: List[Any]  # str, MappingCall, BinaryExpr, UnaryExpr, or NamedArg
+
+
+@dataclass
+class BinaryExpr(ASTNode):
+    op: str  # '+', '-', '*', '/'
+    left: Any
+    right: Any
+
+
+@dataclass
+class ComparisonExpr(ASTNode):
+    op: str  # '<', '>', '=', '<=', '>=', '!='
+    left: Any
+    right: Any
+
+
+@dataclass
+class UnaryExpr(ASTNode):
+    op: str  # '-'
+    operand: Any
 
 
 @dataclass
 class PropertyUpdate(ASTNode):
     target: str
-    value: Any  # str or MappingCall
+    value: Any  # str, MappingCall, BinaryExpr, or UnaryExpr
 
 
 @dataclass
@@ -118,7 +138,7 @@ class MatchCase(ASTNode):
 
 @dataclass
 class MatchExpr(ASTNode):
-    target: str
+    target: Any  # str (IdentStr) or ComparisonExpr
     cases: List[MatchCase]
 
 
@@ -141,6 +161,7 @@ class MappingDef(ASTNode):
 class UnknownDecl(ASTNode):
     name: str
     qualified_name: str = ""
+    params: List[Parameter] = field(default_factory=list)
 
 
 @dataclass
@@ -176,6 +197,8 @@ def ast_to_jsonable(node: Any) -> Any:
             if f.name == "qualified_name" and not val:
                 continue
             if f.name == "members" and isinstance(node, MappingDef) and not val:
+                continue
+            if f.name == "params" and isinstance(node, UnknownDecl) and not val:
                 continue
             if f.name in ("is_boundary", "is_dynamic", "is_observation", "boundary_only") and not val:
                 continue

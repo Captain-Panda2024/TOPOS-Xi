@@ -53,6 +53,7 @@ space TokenBlock {
                 "2" -> { path { step_seq("3") } }
                 "3" -> { path { step_seq("4") } }
                 "4" -> { path { end } }
+                _ -> { path { end } }
             }
         }
     }

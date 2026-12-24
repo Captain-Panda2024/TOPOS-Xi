@@ -21,33 +21,39 @@ import re
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 try:
-    from .ast_nodes import LiteralStr
+    from .ast_nodes import LiteralStr, NumberLitStr
     from .ir import (
         Branch,
         BranchCase,
         Call,
+        IRBinaryExpr,
+        IRComparisonExpr,
         IRInvariant,
         IRNamedArg,
         IRNode,
         IRProgram,
         IRShape,
         IRSpace,
+        IRUnaryExpr,
         StateDecl,
         StateUpdate,
         Transition,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
-    from ast_nodes import LiteralStr
+    from ast_nodes import LiteralStr, NumberLitStr
     from ir import (
         Branch,
         BranchCase,
         Call,
+        IRBinaryExpr,
+        IRComparisonExpr,
         IRInvariant,
         IRNamedArg,
         IRNode,
         IRProgram,
         IRShape,
         IRSpace,
+        IRUnaryExpr,
         StateDecl,
         StateUpdate,
         Transition,
@@ -145,6 +151,30 @@ def _display_local_name(name: str) -> str:
     return str(name)
 
 
+def _format_ir_expr(expr: Any) -> str:
+    if isinstance(expr, IRNamedArg):
+        return f"{expr.name} = {_format_ir_expr(expr.value)}"
+    if isinstance(expr, Call):
+        return f"{expr.name}({', '.join(_format_ir_expr(a) for a in expr.args)})"
+    if isinstance(expr, IRComparisonExpr):
+        return f"{_format_ir_expr(expr.left)} {expr.op} {_format_ir_expr(expr.right)}"
+    if isinstance(expr, IRUnaryExpr):
+        inner = _format_ir_expr(expr.operand)
+        if isinstance(expr.operand, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+            return f"{expr.op}({inner})"
+        return f"{expr.op}{inner}"
+    if isinstance(expr, IRBinaryExpr):
+        ls = _format_ir_expr(expr.left)
+        rs = _format_ir_expr(expr.right)
+        if isinstance(expr.left, IRBinaryExpr) and expr.op in ("*", "/") and expr.left.op in ("+", "-"):
+            ls = f"({ls})"
+        if isinstance(expr.right, IRBinaryExpr):
+            if expr.op in ("*", "/") or (expr.op == "-" and expr.right.op in ("+", "-")):
+                rs = f"({rs})"
+        return f"{ls} {expr.op} {rs}"
+    return str(expr)
+
+
 class _CCodegen:
     def __init__(self, program: IRProgram):
         self.program = program
@@ -226,6 +256,7 @@ class _CCodegen:
         lines: List[str],
         current_space: Optional[str],
         current_mapping: Optional[str] = None,
+        call_depth_expr: str = "0",
     ) -> None:
         if not self._is_runtime_invariant(inv):
             return
@@ -243,12 +274,17 @@ class _CCodegen:
         if inv.predicate is None and inv.op:
             lines.append(f"{indent}{{")
             inner = indent + "    "
-            lv = self._emit_eval_arg(inv.left, inner, lines, current_space, current_mapping)
-            rv = self._emit_eval_arg(inv.right, inner, lines, current_space, current_mapping)
-            op_ch = inv.op[0]
+            lv = self._emit_eval_arg(
+                inv.left, inner, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr,
+            )
+            rv = self._emit_eval_arg(
+                inv.right, inner, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr,
+            )
             lines.append(
                 f"{inner}topos_inv_check_cmp("
-                f"rt, {lv}, '{op_ch}', {rv}, "
+                f"rt, {lv}, \"{inv.op}\", {rv}, "
                 f"{_c_str(inv.text)}, {inv.line}, {inv.column});"
             )
             lines.append(f"{indent}}}")
@@ -261,6 +297,7 @@ class _CCodegen:
         current_space: Optional[str],
         skip_local_monotonic: set = None,
         current_mapping: Optional[str] = None,
+        call_depth_expr: str = "0",
     ) -> None:
         for inv in invariants:
             if (
@@ -270,7 +307,10 @@ class _CCodegen:
                 and inv.args[0] in skip_local_monotonic
             ):
                 continue
-            self._emit_invariant_check(inv, indent, lines, current_space, current_mapping)
+            self._emit_invariant_check(
+                inv, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr,
+            )
 
     def _next_tmp(self, prefix: str = "_t") -> str:
         self._tmp_counter += 1
@@ -414,18 +454,61 @@ class _CCodegen:
         lines: List[str],
         current_space: Optional[str],
         current_mapping: Optional[str] = None,
+        call_depth_expr: str = "0",
+        in_arith: bool = False,
     ) -> str:
         """Emit C statements evaluating an IR argument; return C variable holding ToposValue."""
         res = self._next_tmp("_v")
+        if isinstance(arg, IRComparisonExpr):
+            lv = self._emit_eval_arg(
+                arg.left, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr, in_arith=True,
+            )
+            rv = self._emit_eval_arg(
+                arg.right, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr, in_arith=True,
+            )
+            lines.append(
+                f"{indent}ToposValue {res} = topos_cmp_op(rt, {lv}, \"{arg.op}\", {rv}, {arg.line}, {arg.column});"
+            )
+            return res
+        if isinstance(arg, IRBinaryExpr):
+            lv = self._emit_eval_arg(
+                arg.left, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr, in_arith=True,
+            )
+            rv = self._emit_eval_arg(
+                arg.right, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr, in_arith=True,
+            )
+            lines.append(
+                f"{indent}ToposValue {res} = topos_num_binop({lv}, '{arg.op}', {rv}, {arg.line}, {arg.column});"
+            )
+            return res
+        if isinstance(arg, IRUnaryExpr):
+            vv = self._emit_eval_arg(
+                arg.operand, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr, in_arith=True,
+            )
+            lines.append(
+                f"{indent}ToposValue {res} = topos_num_neg({vv}, {arg.line}, {arg.column});"
+            )
+            return res
         if isinstance(arg, Call):
             if arg.name == "pair":
                 a0 = (
-                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        arg.args[0], indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     if len(arg.args) > 0
                     else "topos_none()"
                 )
                 a1 = (
-                    self._emit_eval_arg(arg.args[1], indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        arg.args[1], indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     if len(arg.args) > 1
                     else "topos_none()"
                 )
@@ -433,7 +516,10 @@ class _CCodegen:
                 return res
             if arg.name == "fst":
                 a0 = (
-                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        arg.args[0], indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     if len(arg.args) > 0
                     else "topos_none()"
                 )
@@ -441,7 +527,10 @@ class _CCodegen:
                 return res
             if arg.name == "snd":
                 a0 = (
-                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        arg.args[0], indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     if len(arg.args) > 0
                     else "topos_none()"
                 )
@@ -449,7 +538,10 @@ class _CCodegen:
                 return res
             if arg.name in EXTERNAL_PRIMITIVES:
                 arg_vars = [
-                    self._emit_eval_arg(a, indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        a, indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     for a in arg.args
                 ]
                 if arg_vars:
@@ -464,19 +556,27 @@ class _CCodegen:
                 return res
             fn = self._resolve_mapping_c_name(arg.name, current_space, current_mapping)
             if fn is not None:
+                d_arg = call_depth_expr if in_arith else "0"
                 arg_vars = [
-                    self._emit_eval_arg(a, indent, lines, current_space, current_mapping)
+                    self._emit_eval_arg(
+                        a, indent, lines, current_space, current_mapping,
+                        call_depth_expr=call_depth_expr, in_arith=in_arith,
+                    )
                     for a in arg.args
                 ]
                 if arg_vars:
                     arr = self._next_tmp("_args")
                     init_list = ", ".join(arg_vars)
                     lines.append(f"{indent}ToposValue {arr}[{len(arg_vars)}] = {{ {init_list} }};")
-                    lines.append(f"{indent}ToposValue {res} = {fn}(rt, {arr}, {len(arg_vars)}, 0);")
+                    lines.append(f"{indent}ToposValue {res} = {fn}(rt, {arr}, {len(arg_vars)}, {d_arg});")
                 else:
-                    lines.append(f"{indent}ToposValue {res} = {fn}(rt, NULL, 0, 0);")
+                    lines.append(f"{indent}ToposValue {res} = {fn}(rt, NULL, 0, {d_arg});")
                 return res
             lines.append(f"{indent}ToposValue {res} = topos_str(rt, {_c_str(arg.name)});")
+            return res
+
+        if isinstance(arg, NumberLitStr):
+            lines.append(f"{indent}ToposValue {res} = topos_number({repr(float(arg))});")
             return res
 
         if isinstance(arg, LiteralStr):
@@ -498,16 +598,24 @@ class _CCodegen:
         current_space: Optional[str],
         space_slot: Tuple[int, str] = None,
         current_mapping: Optional[str] = None,
+        call_depth_expr: str = "0",
     ) -> None:
         """Emit C statements initializing a StateDecl (container property or mapping local property)."""
         val_var = self._next_tmp("_prop")
         if state.default is None:
             lines.append(f"{indent}ToposValue {val_var} = topos_none();")
-        elif isinstance(state.default, Call):
-            ev = self._emit_eval_arg(state.default, indent, lines, current_space, current_mapping)
+        elif isinstance(state.default, (Call, IRBinaryExpr, IRComparisonExpr, IRUnaryExpr, NumberLitStr)):
+            ev = self._emit_eval_arg(
+                state.default, indent, lines, current_space, current_mapping,
+                call_depth_expr=call_depth_expr,
+            )
             lines.append(f"{indent}ToposValue {val_var} = {ev};")
-        else:
+        elif isinstance(state.default, LiteralStr):
             lines.append(f"{indent}ToposValue {val_var} = topos_str(rt, {_c_str(str(state.default))});")
+        else:
+            lines.append(
+                f"{indent}ToposValue {val_var} = topos_eval_ident_or_lit(rt, {_c_str(str(state.default))});"
+            )
 
         base_type = _base_type_name(state.type)
         lines.append(
@@ -621,11 +729,22 @@ class _CCodegen:
                 lines.append(f"{indent}{{")
                 inner = indent + "    "
                 val_v = self._emit_eval_arg(
-                    step.value, inner, lines, current_space, current_mapping
+                    step.value, inner, lines, current_space, current_mapping,
+                    call_depth_expr="depth + 1",
                 )
                 lines.append(
                     f"{inner}topos_step_update_prop(rt, {_c_str(step.target)}, {val_v}, cv, depth);"
                 )
+                lines.append(f"{indent}}}")
+            elif isinstance(step, (IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
+                lines.append(f"{indent}{{")
+                inner = indent + "    "
+                val_v = self._emit_eval_arg(
+                    step, inner, lines, current_space, current_mapping,
+                    call_depth_expr="depth + 1", in_arith=True,
+                )
+                lines.append(f"{inner}cv = {val_v};")
+                lines.append(f"{inner}topos_print_step(depth, {_c_str(_format_ir_expr(step))}, cv);")
                 lines.append(f"{indent}}}")
             elif isinstance(step, Transition):
                 fn = self._emit_lambda_helper(step, current_space, current_mapping)
@@ -637,9 +756,18 @@ class _CCodegen:
                 case_vals = [str(c.value).strip('"') for c in step.cases]
                 lines.append(f"{indent}{{")
                 tv = self._next_tmp("_tv")
-                lines.append(
-                    f"{indent}    const char *{tv} = topos_match_resolve(rt, {_c_str(step.target)}, cv);"
-                )
+                if isinstance(step.target, IRComparisonExpr):
+                    cmp_v = self._emit_eval_arg(
+                        step.target, indent + "    ", lines, current_space, current_mapping,
+                        call_depth_expr="depth + 1", in_arith=True,
+                    )
+                    lines.append(
+                        f"{indent}    const char *{tv} = topos_match_val_to_cstr(rt, {cmp_v});"
+                    )
+                else:
+                    lines.append(
+                        f"{indent}    const char *{tv} = topos_match_resolve(rt, {_c_str(step.target)}, cv);"
+                    )
                 if case_vals:
                     pats = self._next_tmp("_pats")
                     arm = self._next_tmp("_arm")
@@ -665,7 +793,9 @@ class _CCodegen:
                 inner = indent + "    "
                 display_name = _display_local_name(step.name)
                 if not step.explicit_call and not step.args:
-                    if isinstance(step.name, LiteralStr):
+                    if isinstance(step.name, NumberLitStr):
+                        lines.append(f"{inner}cv = topos_number({repr(float(step.name))});")
+                    elif isinstance(step.name, LiteralStr):
                         lines.append(f"{inner}/* literal pass-through step */")
                     else:
                         vvar = self._next_tmp("_var")
@@ -687,14 +817,16 @@ class _CCodegen:
                     elif step.name == "pair":
                         a0 = (
                             self._emit_eval_arg(
-                                step.args[0], inner, lines, current_space, current_mapping
+                                step.args[0], inner, lines, current_space, current_mapping,
+                                call_depth_expr="depth + 1",
                             )
                             if len(step.args) > 0
                             else "topos_none()"
                         )
                         a1 = (
                             self._emit_eval_arg(
-                                step.args[1], inner, lines, current_space, current_mapping
+                                step.args[1], inner, lines, current_space, current_mapping,
+                                call_depth_expr="depth + 1",
                             )
                             if len(step.args) > 1
                             else "topos_none()"
@@ -709,7 +841,10 @@ class _CCodegen:
                         if fn is not None:
                             if step.args:
                                 arg_vars = [
-                                    self._emit_eval_arg(a, inner, lines, current_space, current_mapping)
+                                    self._emit_eval_arg(
+                                        a, inner, lines, current_space, current_mapping,
+                                        call_depth_expr="depth + 1",
+                                    )
                                     for a in step.args
                                 ]
                                 arr = self._next_tmp("_ca")
@@ -724,7 +859,10 @@ class _CCodegen:
                         elif step.name in EXTERNAL_PRIMITIVES:
                             if step.args:
                                 arg_vars = [
-                                    self._emit_eval_arg(a, inner, lines, current_space, current_mapping)
+                                    self._emit_eval_arg(
+                                        a, inner, lines, current_space, current_mapping,
+                                        call_depth_expr="depth + 1",
+                                    )
                                     for a in step.args
                                 ]
                                 arr = self._next_tmp("_ca")
@@ -736,6 +874,13 @@ class _CCodegen:
                                 )
                             else:
                                 lines.append(f"{inner}cv = topos_ext_{step.name}(rt, NULL, 0);")
+                        elif self._resolve_unknown_qname(step.name, current_space) is not None:
+                            for a in step.args:
+                                av = self._emit_eval_arg(
+                                    a, inner, lines, current_space, current_mapping,
+                                    call_depth_expr="depth + 1",
+                                )
+                                lines.append(f"{inner}(void){av};")
                         else:
                             lines.append(f"{inner}/* pass-through call step '{step.name}' */")
                 lines.append(f"{inner}topos_print_step(depth, {_c_str(display_name)}, cv);")
@@ -766,11 +911,13 @@ class _CCodegen:
             )
         for st in tr.states:
             self._emit_state_init(
-                st, "    ", lines, owner_qname, space_slot=None, current_mapping=tr_qname
+                st, "    ", lines, owner_qname, space_slot=None, current_mapping=tr_qname,
+                call_depth_expr="depth + 1",
             )
         if tr.invariants:
             self._emit_invariants(
-                tr.invariants, "    ", lines, owner_qname, current_mapping=tr_qname
+                tr.invariants, "    ", lines, owner_qname, current_mapping=tr_qname,
+                call_depth_expr="depth + 1",
             )
         lines.append("    ToposValue cv = (argc > 0) ? args[0] : topos_none();")
         self._emit_steps(tr.body, "    ", lines, owner_qname, current_mapping=tr_qname)
@@ -779,6 +926,7 @@ class _CCodegen:
             self._emit_invariants(
                 tr.invariants, "    ", lines, owner_qname,
                 skip_local_monotonic=local_names, current_mapping=tr_qname,
+                call_depth_expr="depth + 1",
             )
         lines.append("    topos_scope_pop(rt);")
         if owner_cid in self.spaces_with_ready_flag:
@@ -847,7 +995,7 @@ def _detect_dynamic_extension(ir_program: IRProgram) -> Optional[str]:
     Returns a descriptive reason string if present, or None if the program
     does not use the dynamic generation extension.
     """
-    dynamic_ops = ("spawn", "despawn", "count_of", "instances_of", "for_each")
+    dynamic_ops = ("spawn", "despawn", "count_of", "instances_of", "for_each", "select_one")
 
     def type_has_ref(type_str: Optional[str]) -> bool:
         if not type_str or not isinstance(type_str, str):
@@ -857,6 +1005,10 @@ def _detect_dynamic_extension(ir_program: IRProgram) -> Optional[str]:
     def expr_reason(expr: Any) -> Optional[str]:
         if isinstance(expr, IRNamedArg):
             return expr_reason(expr.value)
+        if isinstance(expr, (IRBinaryExpr, IRComparisonExpr)):
+            return expr_reason(expr.left) or expr_reason(expr.right)
+        if isinstance(expr, IRUnaryExpr):
+            return expr_reason(expr.operand)
         if isinstance(expr, Call):
             if expr.name in dynamic_ops and (expr.explicit_call or bool(expr.args)):
                 return f"dynamic operation '{expr.name}(...)' at {expr.line}:{expr.column}"
@@ -868,7 +1020,7 @@ def _detect_dynamic_extension(ir_program: IRProgram) -> Optional[str]:
 
     def steps_reason(steps: List[IRNode]) -> Optional[str]:
         for step in steps:
-            if isinstance(step, Call):
+            if isinstance(step, (Call, IRBinaryExpr, IRComparisonExpr, IRUnaryExpr)):
                 r = expr_reason(step)
                 if r is not None:
                     return r
@@ -877,6 +1029,10 @@ def _detect_dynamic_extension(ir_program: IRProgram) -> Optional[str]:
                 if r is not None:
                     return r
             elif isinstance(step, Branch):
+                if isinstance(step.target, IRComparisonExpr):
+                    r = expr_reason(step.target)
+                    if r is not None:
+                        return r
                 for case in step.cases:
                     r = steps_reason(case.steps)
                     if r is not None:

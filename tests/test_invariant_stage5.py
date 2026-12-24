@@ -229,7 +229,7 @@ def test_parse_fixtures_and_ast_count():
     examples = sorted((ROOT / "examples").glob("*.topology"))
     assert len(examples) == 17
     total = sum(len(list(walk_ast(parse_file(p)))) for p in examples)
-    assert total == 278, f"Expected 278 AST nodes across examples 17, got {total}"
+    assert total == 281, f"Expected 281 AST nodes across examples 17, got {total}"
 
 
 def test_check_fixtures_and_malformed_predicates():

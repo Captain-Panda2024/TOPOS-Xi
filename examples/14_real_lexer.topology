@@ -1,6 +1,6 @@
 space RealLexer {
     properties {
-        input: String = "ABC"
+        input: SourceStream = "ABC"
         start_pos: Number = 0
     }
 

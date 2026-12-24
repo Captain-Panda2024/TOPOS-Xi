@@ -1,0 +1,450 @@
+// TOPOS-Xi Four-Features Rewrite Demonstration (`logistics_select.topology`)
+//
+// Rewrites `programs/logistics_numeric/logistics_numeric.topology` by moving the
+// entire FEFO parcel selection inside `space Warehouse` using:
+//   1. `select_one(Parcel, pred)` and predicate `count_of(Parcel, pred)`
+//   2. Value-carrying scalar `input` declarations on `boundary shape Clerk`
+//   3. Generalized `<`, `>`, `=` comparisons in `match(...)` and predicates
+//   4. Overflow-safe arithmetic
+//
+// Compared to `logistics_numeric.topology`:
+//   - FEFO selection (expired -> preferred route -> urgent ttl=1 -> oldest stored)
+//     now runs completely inside `Warehouse.dispatch_fefo(route)` via `select_one`.
+//   - Zero `Ref<Warehouse.Parcel>` crosses `boundary shape Clerk` (no external
+//     `observe_live`, `inspect_parcel`, or `ship_parcel` needed).
+//   - `tally_parcel`, `same_zone`, `try_ship_zone`, `dispatch_by_zone`,
+//     `dispatch_done`, and all 7 cached inventory breakdown counters are eliminated:
+//     `Warehouse.inventory_view()` computes all breakdowns purely on-the-fly via
+//     `count_of(Parcel, ...)` inside `Clerk.observe()`.
+//   - Original files in `programs/logistics/` and `programs/logistics_numeric/`
+//     remain completely untouched.
+
+space Warehouse {
+    properties {
+        day: Number = 0
+        capacity: Number = 5
+        stock_count: Number = 0
+        free_slots: Number = 5
+        shelf_pressure: String = "open"
+        route_used: Boolean = false
+        // Daily flow counters (reset at each day's morning advance).
+        day_accepted: Number = 0
+        day_rejected: Number = 0
+        day_declined: Number = 0
+        day_shipped: Number = 0
+        day_delivered: Number = 0
+        // Cumulative operational counters.
+        total_rejected: Number = 0
+        total_delivered: Number = 0
+        invariant stock_count < capacity + 1
+        invariant free_slots < capacity + 1
+        invariant stock_count + free_slots = capacity
+        invariant count_of(Parcel) < capacity + 1
+    }
+
+    // --- Pure classification helpers ---
+
+    mapping emit(v: String) -> String {
+        path { v }
+    }
+
+    mapping calc_shelf_pressure(free: Number) -> String {
+        path {
+            match(free = 0) {
+                true -> { path { emit("full") } }
+                false -> {
+                    path {
+                        match(free = 1) {
+                            true -> { path { emit("tight") } }
+                            false -> { path { emit("open") } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping calc_expired_alert(exp: Number) -> String {
+        path {
+            match(exp > 0) {
+                true -> { path { emit("WARN") } }
+                false -> { path { emit("OK") } }
+            }
+        }
+    }
+
+    // --- Dynamic Species: Parcel ---
+
+    dynamic shape Parcel {
+        properties {
+            status: String = "received"
+            zone: String = "north"
+            ttl: Number = 3
+            // Shelf eligibility mirrors: active only while status = "stored"
+            // so single-comparison `select_one` predicates select strictly from
+            // stored parcels without requiring logical connectives.
+            shelf_ttl: Number = 99
+            shelf_zone: String = ""
+            invariant ttl < 10
+        }
+
+        mapping store() {
+            path {
+                match(status = "received") {
+                    true -> {
+                        path {
+                            status := "stored" ->
+                            shelf_ttl := ttl ->
+                            shelf_zone := zone
+                        }
+                    }
+                    false -> { path { end } }
+                }
+            }
+        }
+
+        mapping ship() {
+            path {
+                match(status = "stored") {
+                    true -> {
+                        path {
+                            status := "shipped" ->
+                            shelf_ttl := 99 ->
+                            shelf_zone := ""
+                        }
+                    }
+                    false -> { path { end } }
+                }
+            }
+        }
+
+        mapping mark_delivered() {
+            path {
+                match(status = "shipped") {
+                    true -> {
+                        path {
+                            status := "delivered" ->
+                            shelf_ttl := 99 ->
+                            shelf_zone := ""
+                        }
+                    }
+                    false -> { path { end } }
+                }
+            }
+        }
+
+        mapping tick_ttl() {
+            path {
+                match(ttl > 0) {
+                    true -> { path { ttl := ttl - 1 } }
+                    false -> { path { ttl := 0 } }
+                } ->
+                match(status = "stored") {
+                    true -> { path { shelf_ttl := ttl } }
+                    false -> { path { end } }
+                }
+            }
+        }
+
+        mapping get_status() -> String { path { status } }
+    }
+
+    // --- Warehouse-owned Inventory & Lifecycle Mappings ---
+
+    mapping sync_shelf() {
+        properties {
+            live_n: Number = count_of(Parcel)
+            free_n: Number = capacity - live_n
+            pr_s: String = calc_shelf_pressure(free_n)
+        }
+        path {
+            stock_count := live_n ->
+            free_slots := free_n ->
+            shelf_pressure := pr_s
+        }
+    }
+
+    mapping advance_clock() {
+        path {
+            day := day + 1 ->
+            route_used := false ->
+            day_accepted := 0 ->
+            day_rejected := 0 ->
+            day_declined := 0 ->
+            day_shipped := 0 ->
+            day_delivered := 0
+        }
+    }
+
+    mapping deliver_if_shipped(p: Ref<Parcel>) {
+        properties {
+            st: String = p.get_status()
+        }
+        path {
+            match(st = "shipped") {
+                true -> {
+                    path {
+                        p.mark_delivered() ->
+                        despawn(p) ->
+                        day_delivered := day_delivered + 1 ->
+                        total_delivered := total_delivered + 1
+                    }
+                }
+                false -> { path { end } }
+            }
+        }
+    }
+
+    mapping complete_deliveries() {
+        path {
+            for_each(instances_of(Parcel), deliver_if_shipped)
+        }
+    }
+
+    mapping age_inventory() {
+        path {
+            for_each(instances_of(Parcel), tick_ttl)
+        }
+    }
+
+    mapping shelve_received() {
+        path {
+            for_each(instances_of(Parcel), store)
+        }
+    }
+
+    mapping step_day() {
+        path {
+            advance_clock() ->
+            complete_deliveries() ->
+            age_inventory() ->
+            shelve_received() ->
+            sync_shelf()
+        }
+    }
+
+    mapping receive_order(z: String, d: Number) {
+        properties {
+            avail: Number = capacity - count_of(Parcel)
+        }
+        path {
+            match(avail = 0) {
+                true -> {
+                    path {
+                        day_rejected := day_rejected + 1 ->
+                        total_rejected := total_rejected + 1
+                    }
+                }
+                false -> {
+                    path {
+                        spawn(Parcel, status = "received", zone = z, ttl = d) ->
+                        day_accepted := day_accepted + 1 ->
+                        sync_shelf()
+                    }
+                }
+            }
+        }
+    }
+
+    mapping decline_order() {
+        path {
+            day_declined := day_declined + 1
+        }
+    }
+
+    // --- In-World FEFO Single Selection (`select_one` + predicate `count_of`) ---
+
+    mapping dispatch_selected(p: Ref<Parcel>) {
+        path {
+            p.ship() ->
+            day_shipped := day_shipped + 1 ->
+            sync_shelf()
+        }
+    }
+
+    mapping dispatch_urgent_or_oldest() {
+        path {
+            match(count_of(Parcel, shelf_ttl = 1) > 0) {
+                true -> {
+                    path {
+                        dispatch_selected(select_one(Parcel, shelf_ttl = 1))
+                    }
+                }
+                false -> {
+                    path {
+                        match(count_of(Parcel, status = "stored") > 0) {
+                            true -> {
+                                path {
+                                    dispatch_selected(select_one(Parcel, status = "stored"))
+                                }
+                            }
+                            false -> { path { end } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping dispatch_route_or_fefo(route: String) {
+        path {
+            match(route = "none") {
+                true -> { path { dispatch_urgent_or_oldest() } }
+                false -> {
+                    path {
+                        match(route_used = false) {
+                            true -> {
+                                path {
+                                    match(count_of(Parcel, shelf_zone = route) > 0) {
+                                        true -> {
+                                            path {
+                                                route_used := true ->
+                                                dispatch_selected(select_one(Parcel, shelf_zone = route))
+                                            }
+                                        }
+                                        false -> { path { dispatch_urgent_or_oldest() } }
+                                    }
+                                }
+                            }
+                            false -> { path { dispatch_urgent_or_oldest() } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping dispatch_fefo(route: String) {
+        path {
+            match(count_of(Parcel, shelf_ttl = 0) > 0) {
+                true -> {
+                    path {
+                        dispatch_selected(select_one(Parcel, shelf_ttl = 0))
+                    }
+                }
+                false -> { path { dispatch_route_or_fefo(route) } }
+            }
+        }
+    }
+
+    // --- Boundary-only pure observation accessors (on-the-fly predicate `count_of`) ---
+
+    boundary mapping stock_count_view() -> Number {
+        path { count_of(Parcel) }
+    }
+
+    boundary mapping inventory_view() -> LexedToken {
+        properties {
+            exp_n: Number = count_of(Parcel, ttl = 0)
+        }
+        path {
+            token(
+                "Inventory",
+                pair(
+                    token("Day", day),
+                    pair(
+                        token(
+                            "Shelf",
+                            pair(
+                                token("Stock", count_of(Parcel)),
+                                pair(token("Free", free_slots), token("Pressure", shelf_pressure))
+                            )
+                        ),
+                        pair(
+                            token(
+                                "Status",
+                                pair(
+                                    token("Received", count_of(Parcel, status = "received")),
+                                    pair(
+                                        token("Stored", count_of(Parcel, status = "stored")),
+                                        token("Shipped", count_of(Parcel, status = "shipped"))
+                                    )
+                                )
+                            ),
+                            pair(
+                                token(
+                                    "Zones",
+                                    pair(
+                                        token("North", count_of(Parcel, zone = "north")),
+                                        pair(
+                                            token("South", count_of(Parcel, zone = "south")),
+                                            token("East", count_of(Parcel, zone = "east"))
+                                        )
+                                    )
+                                ),
+                                pair(
+                                    token(
+                                        "Alert",
+                                        pair(token("Expired", exp_n), token("Status", calc_expired_alert(exp_n)))
+                                    ),
+                                    token(
+                                        "Flow",
+                                        pair(
+                                            token("Accepted", day_accepted),
+                                            pair(
+                                                token("Rejected", day_rejected),
+                                                pair(
+                                                    token("Declined", day_declined),
+                                                    pair(token("Shipped", day_shipped), token("Delivered", day_delivered))
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    // --- Boundary Shape: Clerk (Scalar Value-Carrying Input Points Only) ---
+
+    boundary shape Clerk {
+        properties {
+            role: String = "Clerk"
+        }
+
+        input order_decision(decision: String, zone: String, ttl: Number)
+        input ship_decision(route: String)
+        input day_trigger
+
+        observe mapping observe() -> LexedToken {
+            properties {
+                view: LexedToken = Warehouse.inventory_view()
+            }
+            path {
+                token(role, view)
+            }
+        }
+
+        observe mapping observe_count() -> Number {
+            path { Warehouse.stock_count_view() }
+        }
+
+        mapping advance_day() {
+            path {
+                day_trigger ->
+                Warehouse.step_day()
+            }
+        }
+
+        mapping handle_order(decision: String, zone: String, ttl: Number) {
+            path {
+                order_decision(decision, zone, ttl) ->
+                match(decision = "accept") {
+                    true -> { path { Warehouse.receive_order(zone, ttl) } }
+                    false -> { path { Warehouse.decline_order() } }
+                }
+            }
+        }
+
+        mapping ship_next(route: String) {
+            path {
+                ship_decision(route) ->
+                Warehouse.dispatch_fefo(route)
+            }
+        }
+    }
+}

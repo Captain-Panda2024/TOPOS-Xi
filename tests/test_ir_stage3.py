@@ -137,7 +137,7 @@ def test_ir_structure_details():
     assert isinstance(main6.body[1], Branch)
     br = main6.body[1]
     assert br.target == "q"
-    assert [c.value for c in br.cases] == ["0", "1"]
+    assert [c.value for c in br.cases] == ["0", "1", "_"]
     assert all(isinstance(c, BranchCase) for c in br.cases)
 
     # Mapping-level properties -> Transition.states, param -> input_type

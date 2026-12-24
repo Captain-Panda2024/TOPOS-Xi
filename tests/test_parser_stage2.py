@@ -65,7 +65,7 @@ def test_examples_positions_and_json():
         assert all(n.line >= 1 and n.column >= 1 for n in nodes), p.name
         data = json.loads(json.dumps(ast_to_jsonable(ast), ensure_ascii=False))
         assert data and all(d["node"] == "SpaceDef" for d in data), p.name
-    assert total == 278, total
+    assert total == 281, total
 
 
 def test_broken_inputs_positioned_syntax_error():

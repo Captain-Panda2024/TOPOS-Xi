@@ -16,15 +16,15 @@ try:
     from .lexer import Token, TokenType
     from .ast_nodes import (
         ASTNode, LiteralStr, StringLitStr, NumberLitStr, IdentStr, TypeExpr, PropertyDef,
-        InvariantDecl, Parameter, NamedArg, MappingCall, PropertyUpdate, LambdaMapping, MatchCase,
-        MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef,
+        InvariantDecl, Parameter, NamedArg, MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr,
+        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
     from lexer import Token, TokenType
     from ast_nodes import (
         ASTNode, LiteralStr, StringLitStr, NumberLitStr, IdentStr, TypeExpr, PropertyDef,
-        InvariantDecl, Parameter, NamedArg, MappingCall, PropertyUpdate, LambdaMapping, MatchCase,
-        MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef,
+        InvariantDecl, Parameter, NamedArg, MappingCall, BinaryExpr, ComparisonExpr, UnaryExpr,
+        PropertyUpdate, LambdaMapping, MatchCase, MatchExpr, MappingDef, UnknownDecl, ShapeDef, SpaceDef,
     )
 
 BUILTIN_TYPE_KEYWORDS = {'Boolean', 'Number', 'String'}
@@ -35,6 +35,22 @@ def _format_value_or_call(expr: Any) -> str:
         return f"{expr.name} = {_format_value_or_call(expr.value)}"
     if isinstance(expr, MappingCall):
         return f"{expr.name}({', '.join(_format_value_or_call(a) for a in expr.args)})"
+    if isinstance(expr, ComparisonExpr):
+        return f"{_format_value_or_call(expr.left)} {expr.op} {_format_value_or_call(expr.right)}"
+    if isinstance(expr, UnaryExpr):
+        inner = _format_value_or_call(expr.operand)
+        if isinstance(expr.operand, (BinaryExpr, ComparisonExpr, UnaryExpr)):
+            return f"{expr.op}({inner})"
+        return f"{expr.op}{inner}"
+    if isinstance(expr, BinaryExpr):
+        ls = _format_value_or_call(expr.left)
+        rs = _format_value_or_call(expr.right)
+        if isinstance(expr.left, BinaryExpr) and expr.op in ('*', '/') and expr.left.op in ('+', '-'):
+            ls = f"({ls})"
+        if isinstance(expr.right, BinaryExpr):
+            if expr.op in ('*', '/') or (expr.op == '-' and expr.right.op in ('+', '-')):
+                rs = f"({rs})"
+        return f"{ls} {expr.op} {rs}"
     return str(expr)
 
 
@@ -103,6 +119,8 @@ class Parser:
                 self._assign_container_qnames(member, f"{qname}.{member.name}")
             elif isinstance(member, UnknownDecl):
                 member.qualified_name = f"{qname}.{member.name}"
+                for param in member.params:
+                    param.qualified_name = f"{member.qualified_name}.{param.name}"
 
     def _parse_container_body(
         self, kind: str, name: str, is_boundary: bool = False, is_dynamic: bool = False
@@ -192,12 +210,16 @@ class Parser:
         )
 
     def parse_input(self) -> UnknownDecl:
-        """Desugar surface `input <identifier>` directly into core `UnknownDecl`."""
+        """Desugar surface `input <identifier> [ '(' parameter_list? ')' ]` into core `UnknownDecl`."""
         start = self.consume(TokenType.IDENTIFIER, 'input')
         name_tok = self.consume(TokenType.IDENTIFIER)
+        params: List[Parameter] = []
+        if self.peek().type == TokenType.DELIMITER and self.peek().value == '(':
+            params = self.parse_params()
         return UnknownDecl(
             name_tok.value,
             qualified_name=name_tok.value,
+            params=params,
             line=start.line,
             column=start.column,
         )
@@ -242,7 +264,7 @@ class Parser:
             t, d = self.parse_type(), None
             if self.peek().value == '=':
                 self.consume(TokenType.OPERATOR, '=')
-                d = self.parse_value_or_call()
+                d = self.parse_expr()
             ps.append(PropertyDef(name_tok.value, t, d,
                                   line=name_tok.line, column=name_tok.column))
         self.consume(TokenType.DELIMITER, '}')
@@ -251,25 +273,28 @@ class Parser:
     def parse_invariant(self) -> InvariantDecl:
         start = self.consume(TokenType.KEYWORD, 'invariant')
         t0 = self.peek()
-        t1 = self.peek_ahead(1)
-        if (t0.type == TokenType.IDENTIFIER
-                and t1.type == TokenType.DELIMITER
-                and t1.value == '('):
-            pred_tok = self.consume(TokenType.IDENTIFIER)
-            self.consume(TokenType.DELIMITER, '(')
-            args: List[Any] = []
-            if self.peek().value != ')':
-                while True:
-                    args.append(self.parse_value_or_call())
-                    if self.peek().value == ',':
-                        self.consume(TokenType.DELIMITER, ',')
-                        continue
-                    break
-            self.consume(TokenType.DELIMITER, ')')
-            text = f"{pred_tok.value}({', '.join(_format_value_or_call(a) for a in args)})"
+        starts_with_ident = (t0.type == TokenType.IDENTIFIER)
+        left = self._parse_add_expr()
+        op_tok = self.peek()
+        if op_tok.type == TokenType.OPERATOR and op_tok.value in ('<', '>', '=', '<=', '>=', '!='):
+            self.consume(TokenType.OPERATOR)
+            right = self._parse_add_expr()
+            text = f"{_format_value_or_call(left)} {op_tok.value} {_format_value_or_call(right)}"
             return InvariantDecl(
-                predicate=pred_tok.value,
-                args=args,
+                predicate=None,
+                args=[],
+                left=left,
+                op=op_tok.value,
+                right=right,
+                text=text,
+                line=start.line,
+                column=start.column,
+            )
+        if starts_with_ident and isinstance(left, MappingCall) and '.' not in left.name:
+            text = f"{left.name}({', '.join(_format_value_or_call(a) for a in left.args)})"
+            return InvariantDecl(
+                predicate=left.name,
+                args=left.args,
                 left=None,
                 op=None,
                 right=None,
@@ -277,25 +302,8 @@ class Parser:
                 line=start.line,
                 column=start.column,
             )
-
-        left = self.parse_value_or_call()
-        op_tok = self.peek()
-        if op_tok.type != TokenType.OPERATOR or op_tok.value not in ('<', '>', '='):
-            raise SyntaxError(
-                f'Expected comparison operator ("<", ">", "="), got "{op_tok.value}" at {op_tok.line}:{op_tok.column}')
-        self.consume(TokenType.OPERATOR)
-        right = self.parse_value_or_call()
-        text = f"{_format_value_or_call(left)} {op_tok.value} {_format_value_or_call(right)}"
-        return InvariantDecl(
-            predicate=None,
-            args=[],
-            left=left,
-            op=op_tok.value,
-            right=right,
-            text=text,
-            line=start.line,
-            column=start.column,
-        )
+        raise SyntaxError(
+            f'Expected comparison operator ("<", ">", "=", "<=", ">=", "!="), got "{op_tok.value}" at {op_tok.line}:{op_tok.column}')
 
     def parse_type(self) -> TypeExpr:
         l = self.parse_type_atom()
@@ -344,7 +352,7 @@ class Parser:
         self.consume(TokenType.DELIMITER, ')')
         return ps
 
-    def _parse_call_args(self, allow_named: bool = False) -> List[Any]:
+    def _parse_call_args(self, allow_named: bool = False, allow_comparison: bool = False) -> List[Any]:
         self.consume(TokenType.DELIMITER, '(')
         args: List[Any] = []
         while self.peek().value != ')':
@@ -356,26 +364,85 @@ class Parser:
             ):
                 arg_name_tok = self.consume(TokenType.IDENTIFIER)
                 self.consume(TokenType.OPERATOR, '=')
-                arg_val = self.parse_value_or_call()
+                arg_val = self._parse_add_expr()
                 args.append(NamedArg(
                     arg_name_tok.value,
                     arg_val,
                     line=arg_name_tok.line,
                     column=arg_name_tok.column,
                 ))
+            elif allow_comparison:
+                args.append(self.parse_expr())
             else:
-                args.append(self.parse_value_or_call())
+                args.append(self._parse_add_expr())
             if self.peek().value == ',':
                 self.consume(TokenType.DELIMITER, ',')
         self.consume(TokenType.DELIMITER, ')')
         return args
+
+    def parse_expr(self) -> Any:
+        start = self.peek()
+        left = self._parse_add_expr()
+        return self._parse_cmp_tail(left, start.line, start.column)
+
+    def _parse_cmp_tail(self, left: Any, start_line: int, start_col: int) -> Any:
+        t = self.peek()
+        if t.type == TokenType.OPERATOR and t.value in ('<', '>', '=', '<=', '>=', '!='):
+            op_tok = self.consume(TokenType.OPERATOR)
+            right = self._parse_add_expr()
+            return ComparisonExpr(op_tok.value, left, right, line=start_line, column=start_col)
+        return left
+
+    def _parse_add_expr(self) -> Any:
+        start = self.peek()
+        left = self._parse_mul_expr()
+        return self._parse_add_tail(left, start.line, start.column)
+
+    def _parse_add_tail(self, left: Any, start_line: int, start_col: int) -> Any:
+        while self.peek().type == TokenType.OPERATOR and self.peek().value in ('+', '-'):
+            op_tok = self.consume(TokenType.OPERATOR)
+            right = self._parse_mul_expr()
+            left = BinaryExpr(op_tok.value, left, right, line=start_line, column=start_col)
+        return left
+
+    def _parse_mul_expr(self) -> Any:
+        start = self.peek()
+        left = self._parse_unary_expr()
+        return self._parse_mul_tail(left, start.line, start.column)
+
+    def _parse_mul_tail(self, left: Any, start_line: int, start_col: int) -> Any:
+        while self.peek().type == TokenType.OPERATOR and self.peek().value in ('*', '/'):
+            op_tok = self.consume(TokenType.OPERATOR)
+            right = self._parse_unary_expr()
+            left = BinaryExpr(op_tok.value, left, right, line=start_line, column=start_col)
+        return left
+
+    def _parse_unary_expr(self) -> Any:
+        t = self.peek()
+        if t.type == TokenType.OPERATOR and t.value == '-':
+            op_tok = self.consume(TokenType.OPERATOR, '-')
+            operand = self._parse_primary_expr()
+            return UnaryExpr('-', operand, line=op_tok.line, column=op_tok.column)
+        return self._parse_primary_expr()
+
+    def _parse_primary_expr(self) -> Any:
+        t = self.peek()
+        if t.type == TokenType.DELIMITER and t.value == '(':
+            self.consume(TokenType.DELIMITER, '(')
+            inner = self.parse_expr()
+            self.consume(TokenType.DELIMITER, ')')
+            return inner
+        return self.parse_value_or_call()
 
     def parse_value_or_call(self) -> Any:
         t = self.peek()
         if t.type == TokenType.IDENTIFIER:
             name, name_tok = self.parse_qualified_name()
             if self.peek().value == '(':
-                args = self._parse_call_args(allow_named=(name == 'spawn'))
+                args = self._parse_call_args(
+                    allow_named=(name == 'spawn'),
+                    allow_comparison=(name in ('select_one', 'count_of')),
+                )
                 return MappingCall(name, args,
                                    line=name_tok.line, column=name_tok.column)
             return IdentStr(name, name_tok.line, name_tok.column)
@@ -384,6 +451,19 @@ class Parser:
         if t.type == TokenType.NUMBER:
             return NumberLitStr(self.consume().value)
         raise SyntaxError(f'Unexpected token "{t.value}" at {t.line}:{t.column}')
+
+    def _is_lambda_start(self) -> bool:
+        if self.peek().value != '(':
+            return False
+        t1 = self.peek_ahead(1)
+        if t1.type == TokenType.DELIMITER and t1.value == ')':
+            return True
+        t2 = self.peek_ahead(2)
+        return (
+            t1.type == TokenType.IDENTIFIER
+            and t2.type == TokenType.DELIMITER
+            and t2.value == ':'
+        )
 
     def parse_path_content(self) -> List[Any]:
         self.consume(TokenType.KEYWORD, 'path')
@@ -394,7 +474,7 @@ class Parser:
             if t.type == TokenType.EOF:
                 raise SyntaxError(
                     f'Expected path step or "}}", got end of input at {t.line}:{t.column}')
-            if t.value == '(':
+            if self._is_lambda_start():
                 lp = self.parse_params()
                 self.consume(TokenType.DELIMITER, '{')
                 lpc = self.parse_path_content()
@@ -403,8 +483,13 @@ class Parser:
             elif t.value == 'match':
                 self.consume(TokenType.KEYWORD, 'match')
                 self.consume(TokenType.DELIMITER, '(')
-                target, target_tok = self.parse_qualified_name()
-                target = IdentStr(target, target_tok.line, target_tok.column)
+                target_start = self.peek()
+                target = self.parse_expr()
+                if not isinstance(target, (IdentStr, ComparisonExpr)):
+                    raise SyntaxError(
+                        f'Expected variable name or comparison expression in match(...), '
+                        f'got "{_format_value_or_call(target)}" at {target_start.line}:{target_start.column}'
+                    )
                 self.consume(TokenType.DELIMITER, ')')
                 self.consume(TokenType.DELIMITER, '{')
                 cs = []
@@ -425,21 +510,28 @@ class Parser:
                 name, name_tok = self.parse_qualified_name()
                 if self.peek().type == TokenType.OPERATOR and self.peek().value == ':=':
                     self.consume(TokenType.OPERATOR, ':=')
-                    val = self.parse_value_or_call()
+                    val = self.parse_expr()
                     path.append(PropertyUpdate(
                         IdentStr(name, name_tok.line, name_tok.column),
                         val,
                         line=name_tok.line,
                         column=name_tok.column,
                     ))
-                elif self.peek().value == '(':
-                    args = self._parse_call_args(allow_named=(name == 'spawn'))
-                    path.append(MappingCall(name, args,
-                                            line=name_tok.line, column=name_tok.column))
                 else:
-                    path.append(IdentStr(name, name_tok.line, name_tok.column))
+                    if self.peek().value == '(':
+                        args = self._parse_call_args(
+                            allow_named=(name == 'spawn'),
+                            allow_comparison=(name in ('select_one', 'count_of')),
+                        )
+                        primary: Any = MappingCall(name, args,
+                                                   line=name_tok.line, column=name_tok.column)
+                    else:
+                        primary = IdentStr(name, name_tok.line, name_tok.column)
+                    expr = self._parse_mul_tail(primary, name_tok.line, name_tok.column)
+                    expr = self._parse_add_tail(expr, name_tok.line, name_tok.column)
+                    path.append(expr)
             else:
-                path.append(self.parse_value_or_call())
+                path.append(self._parse_add_expr())
             if self.peek().value == '->':
                 self.consume(TokenType.OPERATOR, '->')
         self.consume(TokenType.DELIMITER, '}')

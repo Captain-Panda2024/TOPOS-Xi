@@ -337,7 +337,7 @@ space Tank {
         }
         path {
             match(e) {
-                "1.0" -> { path { despawn(c) } }
+                "1" -> { path { despawn(c) } }
                 _ -> { path { end } }
             }
         }

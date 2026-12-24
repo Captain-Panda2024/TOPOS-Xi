@@ -761,8 +761,8 @@ space Right {
         p_run = _run_cli_on_source("run", src, wd, "inv_iso.topology")
         assert p_run.returncode == 0, p_run.stdout + p_run.stderr
         py_rt = _extract_runtime(p_run.stdout)
-        assert "-> Step: val (out: 1.0)" in py_rt, py_rt
-        assert "-> Step: val (out: 2.0)" in py_rt, py_rt
+        assert "-> Step: val (out: 1)" in py_rt, py_rt
+        assert "-> Step: val (out: 2)" in py_rt, py_rt
         assert "Left.val" not in py_rt and "Left.get" not in py_rt, py_rt
 
         gcc_path = shutil.which("gcc")

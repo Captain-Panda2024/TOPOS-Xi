@@ -35,7 +35,7 @@ class Lexer:
         ('NUMBER',   r'\d+(\.\d*)?'),
         ('COMMENT',  r'//.*'),
         ('IDENTIFIER', r'[A-Za-z_][A-Za-z0-9_]*'),
-        ('OPERATOR', r'->|:=|[=<>+\-*/]'),
+        ('OPERATOR', r'->|:=|<=|>=|!=|[=<>+\-*/]'),
         ('DELIMITER', r'[\{\}\(\)\[\],;:\.]'),
         ('STRING',   r'"[^"]*"'),
         ('SKIP',     r'[ \t]+'),

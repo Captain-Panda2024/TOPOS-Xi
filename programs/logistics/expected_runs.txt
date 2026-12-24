@@ -1,0 +1,29 @@
+=== Warehouse Logistics Run (Species: Warehouse.Parcel, Boundary: Warehouse.Clerk) ===
+Day  0 | stock=0/5 free=5 (open ) | R=0 St=0 Sh=0 | Z(N=0,S=0,E=0) | alert=OK  (exp=0) | flow(in=0,rej=0,dec=0,shp=0,del=0) | events=(none)
+Day  1 | stock=3/5 free=2 (open ) | R=3 St=0 Sh=0 | Z(N=1,S=1,E=1) | alert=OK  (exp=0) | flow(in=3,rej=0,dec=0,shp=0,del=0) | events=+Warehouse.Parcel#1, +Warehouse.Parcel#2, +Warehouse.Parcel#3
+Day  2 | stock=5/5 free=0 (full ) | R=2 St=2 Sh=1 | Z(N=2,S=1,E=2) | alert=OK  (exp=0) | flow(in=2,rej=1,dec=0,shp=1,del=0) | events=+Warehouse.Parcel#4, +Warehouse.Parcel#5
+Day  3 | stock=5/5 free=0 (full ) | R=1 St=2 Sh=2 | Z(N=2,S=1,E=2) | alert=WARN(exp=1) | flow(in=1,rej=1,dec=0,shp=2,del=1) | events=+Warehouse.Parcel#6, -Warehouse.Parcel#1
+Day  4 | stock=5/5 free=0 (full ) | R=2 St=2 Sh=1 | Z(N=3,S=1,E=1) | alert=WARN(exp=1) | flow(in=2,rej=0,dec=0,shp=1,del=2) | events=+Warehouse.Parcel#7, +Warehouse.Parcel#8, -Warehouse.Parcel#2, -Warehouse.Parcel#3
+Day  5 | stock=5/5 free=0 (full ) | R=1 St=2 Sh=2 | Z(N=3,S=1,E=1) | alert=OK  (exp=0) | flow(in=1,rej=2,dec=0,shp=2,del=1) | events=+Warehouse.Parcel#9, -Warehouse.Parcel#5
+Day  6 | stock=4/5 free=1 (tight) | R=1 St=1 Sh=2 | Z(N=1,S=2,E=1) | alert=WARN(exp=1) | flow(in=1,rej=0,dec=1,shp=2,del=2) | events=+Warehouse.Parcel#10, -Warehouse.Parcel#4, -Warehouse.Parcel#6
+Day  7 | stock=3/5 free=2 (open ) | R=1 St=1 Sh=1 | Z(N=1,S=1,E=1) | alert=OK  (exp=0) | flow(in=1,rej=0,dec=0,shp=1,del=2) | events=+Warehouse.Parcel#11, -Warehouse.Parcel#7, -Warehouse.Parcel#8
+Day  8 | stock=3/5 free=2 (open ) | R=1 St=0 Sh=2 | Z(N=1,S=1,E=1) | alert=OK  (exp=0) | flow(in=1,rej=0,dec=0,shp=2,del=1) | events=+Warehouse.Parcel#12, -Warehouse.Parcel#9
+Day  9 | stock=1/5 free=4 (open ) | R=0 St=0 Sh=1 | Z(N=0,S=0,E=1) | alert=OK  (exp=0) | flow(in=0,rej=0,dec=0,shp=1,del=2) | events=-Warehouse.Parcel#10, -Warehouse.Parcel#11
+Day 10 | stock=0/5 free=5 (open ) | R=0 St=0 Sh=0 | Z(N=0,S=0,E=0) | alert=OK  (exp=0) | flow(in=0,rej=0,dec=0,shp=0,del=1) | events=-Warehouse.Parcel#12
+Summary: capacity=5, days=10, accepted=12, rejected_full=4 (days=[2, 3, 5]), declined=1, shipped=12, delivered=12, final_stock=0, warn_days=[3, 4, 6]
+Totals: spawns=12, despawns=12, full_lifecycle=12/12, observe_pure=21/21, inspect_pure=61/61, inventory_consistent=21/21
+AllSpawns: Warehouse.Parcel#1, Warehouse.Parcel#2, Warehouse.Parcel#3, Warehouse.Parcel#4, Warehouse.Parcel#5, Warehouse.Parcel#6, Warehouse.Parcel#7, Warehouse.Parcel#8, Warehouse.Parcel#9, Warehouse.Parcel#10, Warehouse.Parcel#11, Warehouse.Parcel#12
+AllDespawns: Warehouse.Parcel#1, Warehouse.Parcel#2, Warehouse.Parcel#3, Warehouse.Parcel#5, Warehouse.Parcel#4, Warehouse.Parcel#6, Warehouse.Parcel#7, Warehouse.Parcel#8, Warehouse.Parcel#9, Warehouse.Parcel#10, Warehouse.Parcel#11, Warehouse.Parcel#12
+=== Parcel Lifecycle Trace (Spawn -> Status Transitions -> Despawn) ===
+  Warehouse.Parcel#1: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#2: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#3: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#4: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#5: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#6: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#7: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#8: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#9: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#10: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#11: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]
+  Warehouse.Parcel#12: [Spawn] -> received->stored -> stored->shipped -> shipped->delivered -> [Despawn]

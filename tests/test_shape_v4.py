@@ -984,8 +984,8 @@ space World {
         p_run = _run_cli_on_source("run", src_legal, wd, "legal_prop.topology")
         assert p_run.returncode == 0, p_run.stdout + p_run.stderr
         py_rt = _extract_runtime(p_run.stdout)
-        assert "-> Step: gold (out: 100.0)" in py_rt, py_rt
-        assert "-> Step: read_gold (out: 100.0)" in py_rt, py_rt
+        assert "-> Step: gold (out: 100)" in py_rt, py_rt
+        assert "-> Step: read_gold (out: 100)" in py_rt, py_rt
         p_c = _run_cli_on_source("c", src_legal, wd, "legal_prop.topology")
         assert p_c.returncode == 0, p_c.stderr
         c_run = _compile_and_run_c(gcc_path, p_c.stdout, wd, "legal_prop")

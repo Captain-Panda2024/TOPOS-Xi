@@ -1,0 +1,590 @@
+// TOPOS-Xi Generality Benchmark (Stage 2): Inventory & Logistics (`logistics.topology`)
+//
+// Models a warehouse (`space Warehouse`) populated by dynamically spawned parcels
+// (`dynamic shape Parcel`) observed and operated strictly through a boundary clerk
+// (`boundary shape Clerk`).
+//
+// Design Principles:
+//   - Zero fixed Ref slots, zero alive flags: every accepted order spawns a new
+//     `Warehouse.Parcel#<seq>` via `spawn(Parcel, ...)` and completed deliveries
+//     immediately despawn via `despawn(p)`.
+//   - Parcel lifecycle: `received` -> `stored` -> `shipped` -> `delivered` (despawn).
+//     Each parcel owns discrete `status`, `zone` ("north" | "south" | "east"), and `ttl`.
+//   - Warehouse (`space Warehouse`) owns capacity/inventory properties (`stock_count`,
+//     `free_slots`, `shelf_pressure`, status/zone counts, expiration warning, daily flows)
+//     updated strictly via `:=` steps inside `Warehouse` mappings.
+//   - Full-capacity rule: when `free_slots == "0"` (`count_of(Parcel) >= 5`),
+//     `Warehouse.receive_order` refuses new orders without spawning and records rejection.
+//   - Boundary Clerk (`boundary shape Clerk`):
+//       * Pure observation points (`observe`, `observe_count`, `observe_live`, `inspect_parcel`)
+//         expose status breakdown, expiration warnings, and shelf pressure with zero mutation.
+//       * Input points (`order_decision`, `ship_decision`, `day_trigger`) declare external
+//         decision boundaries for accepting orders, selecting parcels to ship, and advancing days.
+
+space Warehouse {
+    properties {
+        day: String = "0"
+        capacity: String = "5"
+        stock_count: String = "0"
+        free_slots: String = "5"
+        shelf_pressure: String = "open"
+        // Live inventory breakdown refreshed at the end of every mutating transition
+        // so `Clerk.observe()` remains statically and dynamically pure.
+        count_received: String = "0"
+        count_stored: String = "0"
+        count_shipped: String = "0"
+        count_north: String = "0"
+        count_south: String = "0"
+        count_east: String = "0"
+        expired_count: String = "0"
+        expired_alert: String = "OK"
+        // Daily flow counters (reset at each day's morning advance).
+        day_accepted: String = "0"
+        day_rejected: String = "0"
+        day_declined: String = "0"
+        day_shipped: String = "0"
+        day_delivered: String = "0"
+        // Cumulative operational counters.
+        total_rejected: String = "0"
+        total_delivered: String = "0"
+        // One-shot guard for single-parcel selection inside `for_each` (`dispatch_by_zone`).
+        dispatch_done: String = "no"
+        invariant stock_count < 6
+        invariant free_slots < 6
+    }
+
+    // --- Pure discrete arithmetic & classification helpers ---
+
+    mapping emit(v: String) -> String {
+        path { v }
+    }
+
+    mapping inc_count(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                "9" -> { path { emit("10") } }
+                "10" -> { path { emit("11") } }
+                "11" -> { path { emit("12") } }
+                "12" -> { path { emit("13") } }
+                "13" -> { path { emit("14") } }
+                "14" -> { path { emit("15") } }
+                "15" -> { path { emit("16") } }
+                "16" -> { path { emit("17") } }
+                "17" -> { path { emit("18") } }
+                "18" -> { path { emit("19") } }
+                "19" -> { path { emit("20") } }
+                _ -> { path { emit("20+") } }
+            }
+        }
+    }
+
+    mapping dec_small(n: String) -> String {
+        path {
+            match(n) {
+                "5" -> { path { emit("4") } }
+                "4" -> { path { emit("3") } }
+                "3" -> { path { emit("2") } }
+                "2" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping num_to_stock_str(cnt: Number) -> String {
+        path {
+            match(cnt) {
+                "0" -> { path { emit("0") } }
+                "1" -> { path { emit("1") } }
+                "2" -> { path { emit("2") } }
+                "3" -> { path { emit("3") } }
+                "4" -> { path { emit("4") } }
+                "5" -> { path { emit("5") } }
+                _ -> { path { emit("5") } }
+            }
+        }
+    }
+
+    // Free shelf slots for capacity = 5 derived directly from live `count_of(Parcel)`.
+    mapping calc_free_slots(cnt: Number) -> String {
+        path {
+            match(cnt) {
+                "0" -> { path { emit("5") } }
+                "1" -> { path { emit("4") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("2") } }
+                "4" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping calc_shelf_pressure(free: String) -> String {
+        path {
+            match(free) {
+                "0" -> { path { emit("full") } }
+                "1" -> { path { emit("tight") } }
+                _ -> { path { emit("open") } }
+            }
+        }
+    }
+
+    mapping calc_expired_alert(exp: String) -> String {
+        path {
+            match(exp) {
+                "0" -> { path { emit("OK") } }
+                _ -> { path { emit("WARN") } }
+            }
+        }
+    }
+
+    mapping same_zone(a: String, b: String) -> String {
+        path {
+            match(a) {
+                "north" -> {
+                    path {
+                        match(b) {
+                            "north" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+                "south" -> {
+                    path {
+                        match(b) {
+                            "south" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+                "east" -> {
+                    path {
+                        match(b) {
+                            "east" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+                _ -> { path { emit("no") } }
+            }
+        }
+    }
+
+    // --- Dynamic Species: Parcel ---
+    // Each spawned parcel owns its lifecycle status, destination zone, and remaining TTL.
+    // Upon reaching "delivered", the parent Warehouse immediately despawns the instance.
+
+    dynamic shape Parcel {
+        properties {
+            status: String = "received"
+            zone: String = "north"
+            ttl: String = "3"
+            invariant ttl < 10
+        }
+
+        // Lifecycle transitions: received -> stored -> shipped -> delivered
+        mapping store() {
+            path {
+                match(status) {
+                    "received" -> { path { status := "stored" } }
+                    _ -> { path { end } }
+                }
+            }
+        }
+
+        mapping ship() {
+            path {
+                match(status) {
+                    "stored" -> { path { status := "shipped" } }
+                    _ -> { path { end } }
+                }
+            }
+        }
+
+        mapping mark_delivered() {
+            path {
+                match(status) {
+                    "shipped" -> { path { status := "delivered" } }
+                    _ -> { path { end } }
+                }
+            }
+        }
+
+        // Daily TTL decay (floor "0" = expired).
+        mapping tick_ttl() {
+            properties {
+                nt: String = Warehouse.dec_small(ttl)
+            }
+            path {
+                ttl := nt
+            }
+        }
+
+        // Pure read accessors for parent Warehouse orchestration.
+        mapping get_status() -> String { path { status } }
+        mapping get_zone() -> String { path { zone } }
+        mapping get_ttl() -> String { path { ttl } }
+
+        // Boundary-only pure inspection accessor callable strictly from `boundary shape Clerk`.
+        boundary mapping inspect() -> LexedToken {
+            path {
+                token("Parcel", pair(status, pair(zone, ttl)))
+            }
+        }
+    }
+
+    // --- Warehouse-owned Inventory & Lifecycle Mappings ---
+
+    mapping tally_parcel(p: Ref<Parcel>) {
+        properties {
+            st: String = p.get_status()
+            zn: String = p.get_zone()
+            tl: String = p.get_ttl()
+        }
+        path {
+            match(st) {
+                "received" -> { path { count_received := inc_count(count_received) } }
+                "stored" -> { path { count_stored := inc_count(count_stored) } }
+                "shipped" -> { path { count_shipped := inc_count(count_shipped) } }
+                _ -> { path { end } }
+            } ->
+            match(zn) {
+                "north" -> { path { count_north := inc_count(count_north) } }
+                "south" -> { path { count_south := inc_count(count_south) } }
+                _ -> { path { count_east := inc_count(count_east) } }
+            } ->
+            match(tl) {
+                "0" -> { path { expired_count := inc_count(expired_count) } }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping sync_alert_and_shelf() {
+        properties {
+            st_s: String = num_to_stock_str(count_of(Parcel))
+            fr_s: String = calc_free_slots(count_of(Parcel))
+            pr_s: String = calc_shelf_pressure(fr_s)
+            al_s: String = calc_expired_alert(expired_count)
+        }
+        path {
+            stock_count := st_s ->
+            free_slots := fr_s ->
+            shelf_pressure := pr_s ->
+            expired_alert := al_s
+        }
+    }
+
+    mapping refresh_summary() {
+        path {
+            count_received := "0" ->
+            count_stored := "0" ->
+            count_shipped := "0" ->
+            count_north := "0" ->
+            count_south := "0" ->
+            count_east := "0" ->
+            expired_count := "0" ->
+            for_each(instances_of(Parcel), tally_parcel) ->
+            sync_alert_and_shelf()
+        }
+    }
+
+    mapping advance_clock() {
+        properties {
+            nd: String = inc_count(day)
+        }
+        path {
+            day := nd ->
+            day_accepted := "0" ->
+            day_rejected := "0" ->
+            day_declined := "0" ->
+            day_shipped := "0" ->
+            day_delivered := "0"
+        }
+    }
+
+    // Complete delivery of any shipped parcel: shipped -> delivered, then immediate despawn.
+    mapping deliver_if_shipped(p: Ref<Parcel>) {
+        properties {
+            st: String = p.get_status()
+        }
+        path {
+            match(st) {
+                "shipped" -> {
+                    path {
+                        p.mark_delivered() ->
+                        despawn(p) ->
+                        day_delivered := inc_count(day_delivered) ->
+                        total_delivered := inc_count(total_delivered)
+                    }
+                }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping complete_deliveries() {
+        path {
+            for_each(instances_of(Parcel), deliver_if_shipped)
+        }
+    }
+
+    // Age remaining parcels by one day.
+    mapping age_inventory() {
+        path {
+            for_each(instances_of(Parcel), tick_ttl)
+        }
+    }
+
+    // Move yesterday's received parcels onto warehouse storage shelves: received -> stored.
+    mapping shelve_received() {
+        path {
+            for_each(instances_of(Parcel), store)
+        }
+    }
+
+    // Morning daily progression: clock -> deliveries/despawn -> TTL aging -> shelving -> summary.
+    mapping step_day() {
+        path {
+            advance_clock() ->
+            complete_deliveries() ->
+            age_inventory() ->
+            shelve_received() ->
+            refresh_summary()
+        }
+    }
+
+    // Order acceptance rule: blocks spawning when warehouse is full (`free_slots == "0"`).
+    mapping receive_order(z: String, d: String) {
+        properties {
+            avail: String = calc_free_slots(count_of(Parcel))
+        }
+        path {
+            match(avail) {
+                "0" -> {
+                    path {
+                        day_rejected := inc_count(day_rejected) ->
+                        total_rejected := inc_count(total_rejected)
+                    }
+                }
+                _ -> {
+                    path {
+                        spawn(Parcel, status = "received", zone = z, ttl = d) ->
+                        day_accepted := inc_count(day_accepted) ->
+                        refresh_summary()
+                    }
+                }
+            }
+        }
+    }
+
+    // Record an order explicitly declined by external Clerk judgment.
+    mapping decline_order() {
+        path {
+            day_declined := inc_count(day_declined)
+        }
+    }
+
+    // Ship a specific stored parcel selected via `Ref<Parcel>` across the Clerk boundary.
+    mapping dispatch_parcel(p: Ref<Parcel>) {
+        properties {
+            st: String = p.get_status()
+        }
+        path {
+            match(st) {
+                "stored" -> {
+                    path {
+                        p.ship() ->
+                        day_shipped := inc_count(day_shipped) ->
+                        refresh_summary()
+                    }
+                }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    // Ship the oldest (lowest spawn seq) stored parcel matching `target_zone`.
+    // Uses `dispatch_done` flag because `for_each` has no early exit (`break`).
+    mapping try_ship_zone(p: Ref<Parcel>, target_zone: String) {
+        properties {
+            st: String = p.get_status()
+            zn: String = p.get_zone()
+            zm: String = same_zone(zn, target_zone)
+        }
+        path {
+            match(dispatch_done) {
+                "no" -> {
+                    path {
+                        match(st) {
+                            "stored" -> {
+                                path {
+                                    match(zm) {
+                                        "yes" -> {
+                                            path {
+                                                p.ship() ->
+                                                day_shipped := inc_count(day_shipped) ->
+                                                dispatch_done := "yes"
+                                            }
+                                        }
+                                        _ -> { path { end } }
+                                    }
+                                }
+                            }
+                            _ -> { path { end } }
+                        }
+                    }
+                }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping dispatch_by_zone(target_zone: String) {
+        path {
+            dispatch_done := "no" ->
+            for_each(instances_of(Parcel), try_ship_zone, target_zone) ->
+            refresh_summary()
+        }
+    }
+
+    // --- Boundary-only pure observation accessors ---
+
+    boundary mapping stock_count_view() -> Number {
+        path { count_of(Parcel) }
+    }
+
+    boundary mapping live_snapshot() -> List<Ref<Parcel>> {
+        path { instances_of(Parcel) }
+    }
+
+    boundary mapping inventory_view() -> LexedToken {
+        path {
+            token(
+                "Inventory",
+                pair(
+                    token("Day", day),
+                    pair(
+                        token(
+                            "Shelf",
+                            pair(
+                                token("Stock", count_of(Parcel)),
+                                pair(token("Free", free_slots), token("Pressure", shelf_pressure))
+                            )
+                        ),
+                        pair(
+                            token(
+                                "Status",
+                                pair(
+                                    token("Received", count_received),
+                                    pair(token("Stored", count_stored), token("Shipped", count_shipped))
+                                )
+                            ),
+                            pair(
+                                token(
+                                    "Zones",
+                                    pair(
+                                        token("North", count_north),
+                                        pair(token("South", count_south), token("East", count_east))
+                                    )
+                                ),
+                                pair(
+                                    token(
+                                        "Alert",
+                                        pair(token("Expired", expired_count), token("Status", expired_alert))
+                                    ),
+                                    token(
+                                        "Flow",
+                                        pair(
+                                            token("Accepted", day_accepted),
+                                            pair(
+                                                token("Rejected", day_rejected),
+                                                pair(
+                                                    token("Declined", day_declined),
+                                                    pair(token("Shipped", day_shipped), token("Delivered", day_delivered))
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    // --- Boundary Shape: Clerk (Pure Observation Points + External Decision Input Points) ---
+
+    boundary shape Clerk {
+        properties {
+            role: String = "Clerk"
+        }
+
+        // External judgment declarations (desugared to UnknownDecl for Axiom 8 visibility).
+        input order_decision
+        input ship_decision
+        input day_trigger
+
+        observe mapping observe() -> LexedToken {
+            properties {
+                view: LexedToken = Warehouse.inventory_view()
+            }
+            path {
+                token(role, view)
+            }
+        }
+
+        observe mapping observe_count() -> Number {
+            path { Warehouse.stock_count_view() }
+        }
+
+        observe mapping observe_live() -> List<Ref<Warehouse.Parcel>> {
+            path { Warehouse.live_snapshot() }
+        }
+
+        observe mapping inspect_parcel(p: Ref<Warehouse.Parcel>) -> LexedToken {
+            path { p.inspect() }
+        }
+
+        mapping advance_day() {
+            path {
+                day_trigger ->
+                Warehouse.step_day()
+            }
+        }
+
+        mapping handle_order(decision: String, zone: String, ttl: String) {
+            path {
+                order_decision ->
+                match(decision) {
+                    "accept" -> { path { Warehouse.receive_order(zone, ttl) } }
+                    _ -> { path { Warehouse.decline_order() } }
+                }
+            }
+        }
+
+        mapping ship_parcel(p: Ref<Warehouse.Parcel>) {
+            path {
+                ship_decision ->
+                Warehouse.dispatch_parcel(p)
+            }
+        }
+
+        mapping ship_by_zone(target_zone: String) {
+            path {
+                ship_decision ->
+                Warehouse.dispatch_by_zone(target_zone)
+            }
+        }
+    }
+}

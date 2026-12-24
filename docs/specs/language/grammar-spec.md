@@ -1,7 +1,7 @@
 # TOPOS-Ξ 文法仕様（v4.0 公理準拠版）
 
 Version: 4.0
-Status: **v4 Frozen Core Specification**（公理準拠版・文書先行、2026-12-22。境界点の標準確定を 2026-12-24 に反映）
+Status: **v4 Frozen Core Specification**（公理準拠版・文書先行、2026-12-22。境界点の標準確定、数値演算「電卓程度」裁定、および単一選択・値を運ぶ入力点・比較一般化・オーバーフローの4件裁定を 2026-12-24 に反映。同日、静的引数型検査の全面化と比較演算子 `<=`／`>=`／`!=` の完成を反映。詳細: `docs/specs/language/TYPECHECK_NOTES.md`）
 Last Updated: 2026-12-24
 最上位根拠（第1層・公理）: `docs/specs/language/axioms.md`
 凍結宣言と旧版差分: `docs/specs/language/core-freeze.md`
@@ -24,6 +24,7 @@ TOPOS-Ξ の核は、圏論の標準形（圏／対象／射）に対応する3�
 4. **`mapping` と `path`（射と合成）**: `mapping` は始点型と終点型を持つ名前付き遷移、`path` は `mapping` 呼び出しの連鎖である。`mapping` は内部に `mapping` を持てる（第1・第2・第4・第5公理）。
 5. **既存の凍結核と `invariant` の引き継ぎ**:
    - 分岐（`match`）、匿名遷移（`lambda`）、積型 `A * B`（`pair`／`fst`／`snd`）、パラメータ付き型 `Name<T, ...>`、`properties 内の関数呼び出し`、再帰（`mapping` 呼び出し）、および保存性質宣言 `invariant` は公理との対応を付けて核に引き継ぐ。
+   - **数値演算（電卓程度）の導入（2026-12-24 裁定）**: 言語構築における演算導入範囲の設計原則として、**「演算の範囲は、守る静的検査（名前の静的解決、観測純粋性の静的判定、入力点通過の判定、評価の終了性）から逆算して決め、必要を満たす最も弱い力を選ぶ」**を採る。この原則と Captain 裁定「計算は電卓程度」に基づき、核の式に数に対する四則演算（`+` `-` `*` `/`・単項 `-`・括弧）と電卓式の数の意味論を導入する（関数・累乗・剰余・式内副作用・無制限計算は入れない。詳細: `docs/specs/language/NUMERIC_NOTES.md`）。
    - **量子（`Quantum` / `Qubit` / `Measurement`）は核から外し、拡張へ移す**（核の決定4・細部の決定5）。核の文法には予約語 `quantum`／`Quantum` のみ残す。
 
 ### 0.1 公理・決定と核要素の対応表
@@ -41,6 +42,9 @@ TOPOS-Ξ の核は、圏論の標準形（圏／対象／射）に対応する3�
 | 第8公理（未知の明示）＋細部の決定7 | コンテナメンバーとしての `unknown <名前>` 宣言。宣言済み未知は `path` で値そのまま通過＋ツールが未解決列挙。未宣言の未定義名は静的エラー | §2.2, §4.4, §5.6, §6.2 |
 | 核の決定4＋細部の決定5 | `Quantum` 型・`Qubit`・`Measurement` を核の文法・型一覧から除外し拡張へ移管。予約語 `quantum`／`Quantum` のみ残置 | §1, §3, §7 |
 | 細部の決定6＋昇格裁定（2026-12-23）＋標準確定（2026-12-24） | 境界点（観測点・入力点・境界形）は標準の宣言面として確定する。宣言は既存の核（`shape`・`unknown`・`mapping`）への脱糖と静的検査として実現し、境界専用の実行意味論は設けない。入力点の意味は「外の判断への依存の宣言」に限る | §2.6, §5.7, §6.1 |
+| 演算導入範囲の設計原則＋Captain 裁定（2026-12-24「計算は電卓程度」） | 守る静的検査（名前解決・観測純粋性・入力点通過・終了性）から逆算し、必要を満たす最も弱い力として数に対する四則演算（`+` `-` `*` `/`・単項 `-`・括弧）と電卓式の数の表示・ゼロ除算検出を導入。式内の呼び出しも純粋性・境界の呼び出し辺に含める | §1, §2, §2.5, §3, §5.4, §5.7, §6.2, §6.5 |
+| 演算導入原則からの4件導出＋Captain 指示（2026-12-24「単一選択、値を運ぶ入力点、比較、オーバーフロー」） | 単一選択 `select_one(Species, 述語)`（生成順タイ・不在 Ref は Dead Reference Error）と述語つき `count_of(Species, 述語)`、スカラー型つき引数を持てる `input` 宣言（未宣言流入の静的拒否・invariant 再検査での検出）、`<`/`>`/`=` 比較の一般化（`invariant`・`match`・述語・真偽値位置、論理結合子なし）、および四則オーバーフロー（非有限 `inf`/`NaN`）の Python/C 共通実行時エラー検出（詳細: `docs/specs/language/FOUR_NOTES.md`） | §2, §2.5, §2.6, §5.4, §5.7, §6.2, §6.3, §6.5 |
+| 静的検査からの逆算（指針）＋Captain 指示（2026-12-24「続いてタスクを続けましょう」） | 静的引数型検査の全面化（全ての写像呼び出し地点で実引数の静的型を仮引数宣言型と照合、境界内外一様）と、比較演算子 `<=`／`>=`／`!=` の完成（字句・構文・静的検査・Python 実行・C 変換の全層で `<`／`>`／`=` と同格。詳細: `docs/specs/language/TYPECHECK_NOTES.md`） | §1, §2, §2.3, §2.5, §5.4, §5.5, §6.2, §6.5 |
 
 ---
 
@@ -54,7 +58,7 @@ reserved       ::= 'quantum' | 'Quantum' | 'topology' | 'transform' | 'verify'
 identifier     ::= (letter | '_') (letter | digit | '_')*
 number_literal ::= digit+ ('.' digit*)?
 string_literal ::= '"' (改行と '"' 以外の任意の文字)* '"'
-operator       ::= '->' | ':=' | '=' | '<' | '>' | '*' | '+' | '-' | '/'
+operator       ::= '->' | ':=' | '=' | '<' | '>' | '<=' | '>=' | '!=' | '*' | '+' | '-' | '/'
 delimiter      ::= '{' | '}' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.'
 comment        ::= '//' 行末まで
 whitespace     ::= ' ' | '\t' | '\n'
@@ -66,9 +70,9 @@ whitespace     ::= ' ' | '\t' | '\n'
 - **区切り子 `.`**: 第6公理（名前）の完全名（`qualified_name`）を表現するため、`.` を区切り子として導入する。数値リテラルの小数点（`digit+ '.' digit*`）と、識別子間をつなぐ区切り子（`identifier '.' identifier`）は字句上区別される。
 - **演算子 `:=`**: 所有コンテナの `mapping` が自分の `properties` を書き換える `path` ステップ（`property_update`、§2.5・§4.2）にのみ用いる（裁定 1A・2A）。
 - **リテラル・その他**:
-  - 数値リテラルに負号・指数表記はない。意味論上は浮動小数（`Number`）。
+  - 数値リテラル自体は非負であり指数表記はない（負の数は単項 `-` 式で表す）。意味論上は電卓の数（小数を許す `Number`、§3・§6.2）。
   - 文字列リテラルにエスケープ処理はない。`"\n"` はバックスラッシュと `n` の2文字であり改行文字ではない（`examples/15_lexer_position.topology` および `advance_pos` がこの前提で動作する）。
-  - 演算子 `+` `-` `/` と区切り子 `[` `]` `;` は字句として存在するが、核の構文では使わない。中置式はない。
+  - 演算子 `+` `-` `*` `/` は数値四則演算の中置式（および `-` の単項負号）に用いる（2026-12-24 裁定「計算は電卓程度」）。区切り子 `[` `]` `;` は字句として存在するが、核の構文では使わない。
   - 識別子に使える文字は ASCII 英字・数字・アンダースコアのみ。
 
 ---
@@ -88,15 +92,17 @@ container_member    ::= mapping_definition
                       | input_decl
 
 unknown_decl        ::= 'unknown' identifier
-input_decl          ::= 'input' identifier
+input_decl          ::= 'input' identifier ('(' parameter_list? ')')?
                         /* 境界形（'boundary' 'shape'）の内部でのみ許可。
+                           型つき引数はスカラー型（Number / String / Boolean）のみ。
                            パーサ段で unknown_decl（UnknownDecl）へ脱糖する（§2.6） */
 
 properties_block    ::= 'properties' '{' (property_definition | invariant_decl)* '}'
-property_definition ::= identifier ':' type_expression ('=' value_or_call)?
+property_definition ::= identifier ':' type_expression ('=' cond_expr)?
 invariant_decl      ::= 'invariant' (predicate_call | comparison)
-predicate_call      ::= identifier '(' (value_or_call (',' value_or_call)*)? ')'
-comparison          ::= value_or_call ('<' | '>' | '=') value_or_call
+predicate_call      ::= identifier '(' (expr (',' expr)*)? ')'
+comparison          ::= expr ('<' | '>' | '=' | '<=' | '>=' | '!=') expr
+cond_expr           ::= expr (('<' | '>' | '=' | '<=' | '>=' | '!=') expr)?
 
 mapping_definition  ::= ('boundary' | 'observe')? 'mapping' identifier '(' parameter_list? ')'
                         ( ':' type_expression '->' type_expression
@@ -117,19 +123,27 @@ type_name           ::= qualified_name | 'Boolean' | 'Number' | 'String'
 qualified_name      ::= identifier ('.' identifier)*
 
 path_block          ::= 'path' '{' path_step ('->' path_step)* '}'
-path_step           ::= property_update | lambda_mapping | match_expression | value_or_call
-property_update     ::= qualified_name ':=' value_or_call
+path_step           ::= property_update | lambda_mapping | match_expression | expr
+property_update     ::= qualified_name ':=' cond_expr
 
 lambda_mapping      ::= '(' parameter_list? ')' '{' path_block '}'
 
 match_expression    ::= 'match' '(' match_target ')' '{' match_case* '}'
-match_target        ::= qualified_name
+match_target        ::= qualified_name | comparison
 match_case          ::= match_value '->' '{' path_block '}'
 match_value         ::= string_literal | number_literal | identifier
 
-value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)? ')')?
+expr                ::= add_expr
+add_expr            ::= mul_expr (('+' | '-') mul_expr)*
+mul_expr            ::= unary_expr (('*' | '/') unary_expr)*
+unary_expr          ::= '-' primary_expr | primary_expr
+primary_expr        ::= '(' cond_expr ')' | value_or_call
+value_or_call       ::= qualified_name ('(' (call_arg (',' call_arg)*)? ')')?
                       | number_literal
                       | string_literal
+call_arg            ::= expr
+                        /* 動的生成拡張の select_one(Species, comparison) および
+                           count_of(Species, comparison?) の第2引数では comparison を受理する */
 ```
 
 ### 2.1 `space`（最外コンテナ）
@@ -149,9 +163,9 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 ### 2.3 `properties` と `invariant`
 
 - `properties_block` は `space`・`shape`・`mapping` の本体先頭に最大1つ置ける。
-- `property_definition` は名前・型式、および任意の初期値（`value_or_call`）から成る。初期値に `properties 内の関数呼び出し` を書ける（中置式・負数は書けない）。`true`／`false` は識別子として読まれ `Boolean` 初期値として解釈される。
+- `property_definition` は名前・型式、および任意の初期値（`expr`）から成る。初期値には `properties 内の関数呼び出し` や四則演算式（単項 `-` を含む）を書ける。`true`／`false` は識別子として読まれ `Boolean` 初期値として解釈される。
 - `invariant_decl` は `properties_block` 内で `property_definition` と混在できる（第7公理）。
-  - 判別規則: `invariant` の直後が識別子かつその次が `(` なら `predicate_call`（引数0でも `()` 必須）、それ以外は `comparison` として左辺・比較演算子（`<` / `>` / `=`）・右辺の順に読む（既知の制限：comparison 左辺に裸の呼び出しを書くと predicate 形と解釈される）。
+  - 判別規則: `invariant` の直後にまず式 `expr` を読む。直後が比較演算子（`<` / `>` / `=` / `<=` / `>=` / `!=`）なら `comparison`（両辺とも任意の `expr`）として読む。そうでなく、かつ先頭が非修飾の識別子による呼び出し `identifier(...)` であれば `predicate_call`（引数0でも `()` 必須）として読む。これにより `invariant count_of(Parcel) < 6` や `invariant f(x) + 1 > 0` のように呼び出しを含む比較式も曖昧なく記述できる。
 
 ### 2.4 `mapping` と入れ子 `mapping`
 
@@ -160,13 +174,24 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 - 第2公理（包含の再帰）に従い、`mapping` は内部に補助の `mapping_definition` を持てる。内部 `mapping` は外側の `mapping` の包含木の子であり、完全名（`<外側の完全名>.<内部mapping名>`）を持つ。
 - `mapping` 本体は先頭に任意の `properties_block`（ローカル状態・不変条件）、任意の内部 `mapping_definition*`、末尾に必須の `path_block` を持つ。
 
-### 2.5 `path`・`match`・`lambda`・呼び出し
+### 2.5 `path`・`match`・`lambda`・呼び出し・数値式（電卓程度）
 
 - `path_block` は1つ以上の `path_step` を `->` で繋いだ連鎖である（空の `path` は静的エラー）。正書法は全ステップ間を `->` で繋ぐ形とする。
-- `property_update`（`qualified_name ':=' value_or_call`）は、所有コンテナの直接 `mapping` が自分の `properties` を書き換えるための `path` ステップである（裁定 1A・2A）。`path_step` の位置にのみ現れ、`properties` 宣言・呼び出し引数など他の位置には置けない。
-- `lambda_mapping` は `path` のステップとしてのみ現れる匿名遷移であり、値として変数に保持・受け渡しはできない。
-- `match_expression` は `match_target` に対する分岐遷移である。各 case の値は文字列・数値・識別子のいずれか1トークンとし、ワイルドカードは識別子 `_` を用いる。
-- 呼び出しの引数は `value_or_call` であり、入れ子呼び出しが可能（名前付き引数はない）。
+- `property_update`（`qualified_name ':=' expr`）は、所有コンテナの直接 `mapping` が自分の `properties` を書き換えるための `path` ステップである（裁定 1A・2A）。`path_step` の位置にのみ現れ、`properties` 宣言・呼び出し引数・四則演算式の中など他の位置には置けない。
+- `lambda_mapping` は `path` のステップとしてのみ現れる匿名遷移であり、値として変数に保持・受け渡しはできない。`path` 内で `(` を見たとき、直後が `)` または `identifier ':'` であれば `lambda_mapping`、それ以外は括弧付き数値式 `primary_expr` として一意に判別する。
+- `match_expression` は `match_target`（変数名または比較式 `comparison`）に対する分岐遷移である。各 case の値は文字列・数値・識別子のいずれか1トークンとし、真偽値に対する分岐では `true`／`false`（およびワイルドカード `_`）を用いる。
+- 呼び出しの引数は `expr` であり、入れ子呼び出しや四則演算式が可能（核の呼び出しに名前付き引数はない）。
+- **比較の一般化（`<` `>` `=`、2026-12-24 指示）と追加比較演算子の完成（`<=` `>=` `!=`、2026-12-24 実装段）**:
+  - 比較式 `comparison ::= expr ('<' | '>' | '=' | '<=' | '>=' | '!=') expr` は、真偽値が読まれるすべての場所（`invariant`、`match` の条件位置、`select_one`／`count_of` の述語、および `Boolean` 値位置）で使用できる。両辺の被演算子は算術演算式 `expr` でよい。連鎖比較（`a < b < c`、`a <= b <= c` 等）は構文エラーとする。
+  - `<=` は「より小さいか等しい」、`>=` は「より大きいか等しい」、`!=` は「等しくない」を意味する（通常の意味）。静的検査・実行意味論・C 変換の扱いは §5.4・§6.2・§6.5 に従い、既存の `<`／`>`／`=` と同格とする。
+  - **入れないもの**: 論理結合子（`and`／`or`／`not`）は入れない。
+- **単一選択と述語つき計数（動的生成拡張、2026-12-24 指示）**:
+  - `select_one(Species, 述語)`: `Species` の生存個体から述語（`comparison` 形。その種の候補のプロパティを裸の名前で指す）を満たす1個体を選び、`Ref<Species>` を返す純粋な読み取り式。同点候補が複数あれば生成順（`spawn` 順）が最も早いものを選ぶ。候補ゼロの場合は不在 `Ref` を返す（使用時に既存の `Dead Reference Error` で落ちる）。
+  - `count_of(Species, 述語)`: 述語を満たす生存個体数を `Number` として返す純粋な読み取り式（述語なしの `count_of(Species)` は現行のまま維持）。
+- **数値式（`expr`、電卓程度、2026-12-24 裁定）**:
+  - 対象は数（`Number`）に対する四則演算 `+` `-` `*` `/` の中置式、単項負号 `-`、および括弧による結合。優先順位は `*` `/` が `+` `-` より強く、いずれも左結合。被演算子は値・呼び出し・演算結果からなる有限の木である。
+  - 配置場所: 値が書けるすべての場所 — `properties` 初期値、`:=` 右辺、写像の引数、`invariant`・`match`・述語比較の両辺、`path` の値の位置（および動的生成拡張の `spawn` 初期引数）。
+  - **入れないもの**: 数学関数・累乗・剰余などの電卓の範囲を超える演算、式の中での書き込み・生成・消滅（式は値を計算するだけ。副作用は `path` ステップ側）、無制限の計算（ループや無制限再帰を式に持ち込まない）。
 
 ### 2.6 境界点の宣言（標準、2026-12-24 確定）
 
@@ -174,7 +199,7 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 
 1. **境界形の指定**: `'boundary' 'shape' <名前> { ... }`。この `shape` が境界形であることを宣言する。印は静的検査の錨となるメタデータであり、実行意味は通常の `shape` と同一である。
 2. **観測点の指定**: 境界形の内部でのみ、`'observe' 'mapping' <名前> ...` と書く。指定された `mapping` が観測点であり、その観測の純粋性は §5.7 の静的検査1で保証される。境界形の外で `'observe'` を付けた場合は構文エラーとする。
-3. **入力点の宣言**: 境界形の内部でのみ、`'input' <名前>` と書く。パーサ段で既存の `unknown_decl`（`UnknownDecl`）へ直接脱糖する。したがって入力点は宣言済み未知そのものであり、第8公理の可視性（未解決としての列挙、§4.4・§5.6）は無変更で保たれる。入力点の意味は「介入が外の判断に依存することの宣言」に限る。型付きの外部値を受け取るチャネルではない（そのような力を足す変更は本確定に含めない）。
+3. **入力点の宣言**: 境界形の内部でのみ、`'input' <名前>` または型つき引数付きの `'input' <名前> '(' parameter_list? ')'` と書く（2026-12-24 拡張「値を運ぶ入力点」）。パーサ段で既存の `unknown_decl`（`UnknownDecl`、`params` フィールド付き）へ直接脱糖するため、第8公理の可視性（未解決としての列挙、§4.4・§5.6）は無変更で保たれる。運べるのは**スカラー値のみ（`Number`／`String`／`Boolean`）**であり、`Ref`・`List`・`space`／`shape`・積型など世界の内部の値は運べない（静的エラー）。受けた値が `invariant` を破る場合は新しい仕組みを作らず、従来通り遷移後の `invariant` 再検査（§6.5）で実行時に検出される。
 4. **呼び出し制限の宣言**: `'boundary' 'mapping' <名前> ...` と書かれた `mapping` は、境界形の内部からのみ呼び出せる（§5.7 の静的検査3）。
 
 - `'boundary'`・`'observe'`・`'input'` はキーワードではなく文脈修飾子であり、識別子としての従来の使用（プロパティ名 `input`、写像名 `observe` 等）と衝突しない。
@@ -190,7 +215,7 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 | 分類 | 型 | 備考 |
 |---|---|---|
 | 組み込み基本型 | `Boolean` | 初期値は `true`／`false` |
-| 組み込み基本型 | `Number` | 浮動小数 |
+| 組み込み基本型 | `Number` | 電卓の数（小数を許す。表示は電卓式で整数値のときは小数点以下を出さない。例：`3.0` → `"3"`） |
 | 組み込み基本型 | `String` | 文字列 |
 | パラメータ付き型 | `Name<T, ...>`（例：`Topology<T>`） | 構文は一般形。型名に任意個の型引数を取る |
 | 積型 | `A * B` | 右結合。括弧で結合を明示可（例：`(SourceStream * Position) * LexedToken`）。構成は `pair(a, b)`、射影は `fst`／`snd` |
@@ -296,8 +321,16 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 - **名前付き `mapping`／核 stdlib 遷移（始点・終点付き）**: カーソルと始点型が等価でなければ合成エラー。カーソルは終点型に進む。
 - **`fst`／`snd`**: カーソルが積型 `A * B` でなければ射影エラー。カーソルは成分型（`A` または `B`）に進む。
 - **`pair(a, b)`**: 引数2つ必須。カーソルは引数から推論した積型 `Ta * Tb` になる。
-- **`property_update` ステップ（`target := value_or_call`）**: §5.1.4 の所有権・対象種別・右辺型整合を検証し、現在の型カーソルを変更せずそのまま保存して通過する。
-- **宣言済み `unknown` ステップ**: エラーにせずカーソルをそのまま通過させ、未解決一覧へ記録する（§4.4）。
+- **`property_update` ステップ（`target := expr`）**: §5.1.4 の所有権・対象種別・右辺型整合を検証し、現在の型カーソルを変更せずそのまま保存して通過する。
+- **数値演算式（`+` `-` `*` `/`・単項 `-`）および数値リテラルステップ**: 被演算子の名前解決・所有権・`Number` 型整合を静的に検証し、式の中での副作用演算（`:=`、拡張の `spawn`／`despawn`／`for_each`）を禁止する。式の型は常に `Number` であり、`path` ステップとして現れた場合は型カーソルを `Number` へ進める。
+- **静的引数型検査（2026-12-24 実装段、全面化）**:
+  - 全ての写像呼び出し地点で、明示された実引数の静的型を、呼び先 `mapping` の仮引数の宣言型と照合する。対象はリテラル、演算式、呼び出しの結果、プロパティ参照、`select_one`（結果型 `Ref<Species>`）／`count_of`（結果型 `Number`）の結果の全てであり、境界の内外を問わず一様に効く（境界だけの特別扱いはしない）。リテラルの照合は型つき入力点の呼び出し地点検査と同じ厳格さとする（例：`Number` 仮引数への文字列リテラル、`String` 仮引数への数値リテラルは静的エラー）。
+  - 宣言された未知（`unknown`）から来る値、および値つき入力点を値として使った結果は、静的に型が定まらないため型 `Unknown` として扱い、照合の対象外とする（Captain 裁定待ちの解釈。詳細と未決事項: `docs/specs/language/TYPECHECK_NOTES.md`）。値つき入力点自身の引数は、その宣言型で従来通り検査する。
+  - 暗黙に渡る現在の値（`cv`）は実引数ではなく、本項の対象外である（始点型との合成検証が従来通り担う）。
+- **比較式（`<` `>` `=` `<=` `>=` `!=`）および述語付き `select_one`／`count_of`**:
+  - `<`・`>`・`<=`・`>=` は両辺とも `Number` 型であることを静的に要求し、`=`・`!=` は両辺の型が等価（未注釈 `Unknown` を除く）であることを要求する。比較式の型は常に `Boolean` であり、両辺の式内での副作用演算を禁止する。
+  - `select_one(Species, 述語)`（型 `Ref<Species>`）および `count_of(Species, 述語)`（型 `Number`）は、種の直接親コンテナの写像（および `count_of` は親コンテナ不変量）からのみ呼べる。述語内では候補 `Species` のプロパティを裸の名前で参照できるが、呼び出し側の局所名・所有コンテナメンバーと衝突する場合は曖昧性を排除するため静的エラー（`Name Collision`）とする。
+- **宣言済み `unknown`／型つき `input` ステップ**: エラーにせずカーソルをそのまま通過させ、未解決一覧へ記録する（§4.4）。型つき `input` として引数が宣言されている場合は、呼び出し箇所での引数個数一致および各引数のスカラー型整合を静的に検査する（0 引数 `input` への引数渡しや、型つき `input` の引数なし裸使用は静的エラー）。
 - **型名ステップ（状態列）・`init`（v3.2 からの引き継ぎ）**:
   - 現行核の位相検証例との互換として、型名そのものがステップに現れる場合、Euler 特性が両方既知で異なれば Topological Violation（例：`Sphere` χ=2 → `Torus` χ=0 はエラー、向き付け可能性の変化 `Torus` → `KleinBottle` は許容）。
   - `init` ステップは始点型・終点型間で Euler 特性・向き付け可能性・基本群の保存（両方既知の場合）を検証し、カーソルを終点型へ進める。
@@ -310,7 +343,7 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
    - predicate 形は核の組み込み2種を定義する（未知 predicate は静的エラー）：
      - `preserves_euler_characteristic()`: 引数0必須（静的検証対象）。
      - `monotonic(<name>)`／`monotonic(<name>, <field>)`: 引数1〜2個。第1引数は識別子、第2引数は `Position` フィールド名（`line`／`column`／`offset`）。
-   - comparison 形: `value_or_call ('<' | '>' | '=') value_or_call`（実行時検証対象）。
+   - comparison 形: `expr ('<' | '>' | '=' | '<=' | '>=' | '!=') expr`（実行時検証対象）。
 2. **IR 上の独立静的検証（`verify`）**:
    - §5.4 の鏡像規則に加え、宣言された `preserves_euler_characteristic()` について、コンテナ宣言時はそのコンテナの全名前付き `mapping`、単独 `mapping` 宣言時はその `mapping` の始点型と終点型の Euler 特性（χ）を比較し、両方判明し異なれば違反を報告する。
 3. **「未検証」の明記義務（第7公理）**:
@@ -324,8 +357,8 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 
 §2.6 の境界宣言に対する静的検査は次の3件であり、静的解析（`SemanticAnalyzer`）と IR 上の独立検証層（`verify`）の双方で同一規則を検査する（二重化）。
 
-1. **観測の純粋性**: 観測点として指定された `mapping` から辿れる呼び出しの推移閉包（`path` ステップとローカル `properties` 初期化子の双方を含む）に、プロパティ書き換え（`property_update`）が1つも無いこと。違反は静的エラーとする。
-2. **介入の入力点通過**: 境界形の写像のうち、観測点ではなく状態を変えうるもの（介入写像）は、その `path` の中で当該境界形自身の入力点（宣言済み未知）を必ず通ること。違反は静的エラーとする。
+1. **観測の純粋性**: 観測点として指定された `mapping` から辿れる呼び出しの推移閉包（`path` ステップ・ローカル `properties` 初期化子・`invariant` 比較式・`match` 比較条件・および**数値演算式・比較式・`select_one`／`count_of` 述語の内部に現れる呼び出し**をすべて含む）に、プロパティ書き換え（`property_update`）・`spawn`・`despawn` が1つも無いこと。`select_one` と `count_of` 自体は読み取りであり、述語内が純粋であれば観測写像の中で使用できる。違反は静的エラーとする。
+2. **介入の入力点通過と未宣言流入の禁止**: 境界形の写像のうち、観測点ではなく状態を変えうるもの（介入写像。式・比較・述語内部の呼び出し経由で状態変更に到達する場合も含む）は、その `path` の中で当該境界形自身の入力点（宣言済み未知）を必ず通ること（段3の規則は不変）。さらに、型つき `input` の仮引数はスカラー型（`Number`／`String`／`Boolean`）のみに限定され、型つき `input` を宣言する境界形では介入写像の全仮引数が必ず通過する型つき `input` 呼び出しに明示的に現れなければならない（宣言されていない値の流入を静的に禁止する）。違反は静的エラーとする。
 3. **迂回の禁止**: `'boundary' 'mapping'` として宣言された `mapping` への呼び出しは、呼び出し側の直接の所有コンテナが境界形である場合のみ許可する。それ以外からの呼び出しは静的エラーとする。判定は状態アクセス規則（§4.2）と同じく、呼び出し側の所属で行う。
 
 プログラムの入口を境界形の写像だけに限る規則は静的検査ではなく実行環境側の規則であり、§6.1 に置く。
@@ -348,21 +381,30 @@ value_or_call       ::= qualified_name ('(' (value_or_call (',' value_or_call)*)
 
 v4.0 では同一コンテナ内の名前衝突が静的エラーとして排除されているため（§4.3）、ステップの解決は衝突による順序依存を持たない。ステップは種別に応じて一意に解釈される：
 
-1. **所有コンテナの `property` 書き換え（`target := value_or_call`）**: 右辺を評価し、所有コンテナの該当 `property` の持続状態を更新する（型に応じた強制を初期化と同一規則で適用）。実行トレースに更新対象（完全名）と変更前後の値を記録する。`path` を流れる作業値 `cv` は変化せず、そのまま次ステップへ通過する（裁定 1A・2A・3A）。
-2. **変数参照（引数・ローカル `property`・所有コンテナの `property`）**: `cv` はその値になる。
-3. **`fst`／`snd`**: `cv` が `Pair` なら成分を取り出す。`Pair` でなければ `cv` は変わらない。
-4. **`pair(a, b)`**: 引数を評価して `Pair` を作り `cv` とする。
-5. **定義済み `mapping`（局所名または完全名）**: 明示引数があればそれを、なければ `cv` を単一引数として呼び出し、戻り値が `cv` になる。
-6. **核 stdlib の外部遷移**: §6.4 に従い評価し、結果が `cv` になる。
-7. **宣言済み `unknown`（局所名または完全名）**: 値はそのまま通過し、`cv` は変わらない（第8公理）。
-8. **従来語彙（`init`・型名ステップ）**: `cv` は変わらない（`end` の扱いは §8 参照）。
+1. **所有コンテナの `property` 書き換え（`target := expr`）**: 右辺を評価し、所有コンテナの該当 `property` の持続状態を更新する（型に応じた強制を初期化と同一規則で適用）。実行トレースに更新対象（完全名）と変更前後の値を記録する。`path` を流れる作業値 `cv` は変化せず、そのまま次ステップへ通過する（裁定 1A・2A・3A）。
+2. **数値演算式・数値リテラル**: 電卓の数（倍精度浮動小数相当）として四則演算（`+` `-` `*` `/`・単項 `-`）を左から右へ評価し、結果を `cv` とする。
+   - **電卓式表示規則**: 小数を普通に許すが、整数値のときは小数点以下を出さない（例：`3.0` → `"3"`、`6 / 2` → `"3"`、`10 / 4` → `"2.5"`、`-0.0` → `"0"`、`1 / 3` → `"0.333333333333333"`）。有効桁 15 桁の一般形式（`%.15g`、`-0.0` 正規化込み）を Python 解釈系と C99 ランタイムで完全に統一する。
+   - **ゼロ除算**: 除数が `0` のとき黙って特殊値（`inf`/`nan`）を返さず、Python・C 双方で明示的な実行時エラー（`Division by zero`、終了コード 1）として即座に中断する。
+   - **オーバーフロー（2026-12-24 指示）**: 四則演算（`+` `-` `*` `/`、単項 `-`）の結果が非有限（`inf`／`-inf`／`NaN`）になった場合、その演算の時点で Python・C 双方で明示的な実行時エラー（`Arithmetic overflow (non-finite result)`、終了コード 1）として即座に中断する（直前までの標準出力は Python・C でバイト一致を保つ）。
+   - **終了性**: 式は有限の木であり、各四則演算は 1 歩で終了する。式内の `mapping` 呼び出しも再帰深さ上限（現行 10）の対象となる。
+3. **比較式（`<` `>` `=` `<=` `>=` `!=`）および単一選択 `select_one`・述語つき `count_of`**:
+   - 比較式は両辺を評価し、`<`・`>`・`<=`・`>=` は数値比較、`=` は両辺が数値なら数値比較・それ以外は型整合な値等価（`Boolean` と数値は等価としない）を行い、`!=` は `=` の否定（等しくない）として評価し、真偽値（`Boolean`）を返す。C 変換（`topos_cmp_op`／`topos_inv_check_cmp`）でも同一の意味・判定とする。
+   - `select_one(Species, 述語)` は `Species` の生存個体リストを生成順（`spawn` 順）に走査し、述語が真となる最初の個体の `Ref` を返す（決定的タイ）。一致個体が 0 件の場合は不在 `Ref`（`<Species>#absent`）を返し、その `Ref` に対する写像呼び出しや `despawn` は既存の `Dead Reference Error` として実行時エラーになる。
+   - `count_of(Species, 述語)` は生存個体のうち述語が真となる個体数を `Number` として返す。
+3. **変数参照（引数・ローカル `property`・所有コンテナの `property`）**: `cv` はその値になる。
+4. **`fst`／`snd`**: `cv` が `Pair` なら成分を取り出す。`Pair` でなければ `cv` は変わらない。
+5. **`pair(a, b)`**: 引数を評価して `Pair` を作り `cv` とする。
+6. **定義済み `mapping`（局所名または完全名）**: 明示引数があればそれを、なければ `cv` を単一引数として呼び出し、戻り値が `cv` になる。
+7. **核 stdlib の外部遷移**: §6.4 に従い評価し、結果が `cv` になる。
+8. **宣言済み `unknown`（局所名または完全名）**: 値はそのまま通過し、`cv` は変わらない（第8公理）。
+9. **従来語彙（`init`・型名ステップ）**: `cv` は変わらない（`end` の扱いは §8 参照）。
 
 `lambda` ステップは新しいローカルフレームで内部 `path` を実行し、結果を `cv` とする。
 
 ### 6.3 `match`
 
-- 対象（`match_target`）を変数（§4.1・§4.2 の規則に従う）として解決する。解決できず、対象が `fst`／`snd` の場合は `cv`（`Pair`）の成分を使う。
-- 対象値を文字列化し、case の値と文字列として比較する。最初に一致した case の `path` を実行し、結果を `cv` とする。ワイルドカード `_` は任意の値に一致する（書かれた位置で評価）。
+- 対象（`match_target`）が比較式 `comparison` であればそれを評価し真偽値を得る。変数名であれば §4.1・§4.2 の規則に従い解決する（解決できず `fst`／`snd` の場合は `cv` の成分を使う）。
+- 対象値が真偽値（`Boolean`）の場合は `"true"`／`"false"` として、それ以外は文字列化して case の値と一致比較する。最初に一致した case の `path` を実行し、結果を `cv` とする。ワイルドカード `_` は任意の値に一致する（書かれた位置で評価）。
 - 一致する case がない場合の挙動（素通りかエラーか）は §8 未確定事項。
 
 ### 6.4 核 stdlib と外部遷移
@@ -380,11 +422,11 @@ v4.0 では同一コンテナ内の名前衝突が静的エラーとして排除
 実行時検査の対象は comparison 形と `monotonic` である（`preserves_euler_characteristic` は静的検証対象）。Interpreter と生成 C99 の双方で同一規則を適用する。
 
 - **検査点**:
-  - `space`／`shape` の `invariant`: (a) そのコンテナの `properties` 初期化完了直後。(b) 所有コンテナの `mapping` 実行完了直後（ローカルフレーム終了後；`property_update` による書き換えを含む場合も更新後の値で再検査される）。
+  - `space`／`shape` の `invariant`: (a) そのコンテナの `properties` 初期化完了直後。(b) 所有コンテナの `mapping` 実行完了直後（ローカルフレーム終了後；`property_update` による書き換えを含む場合も更新後の値で再検査される。型つき `input` を通じて流入したスカラー値が不変条件を破る場合も、この既存の遷移後再検査でそのまま検出される）。
   - `mapping` の `invariant`: (c) ローカル `properties` 初期化直後。(d) `path` 実行完了直後（フレーム終了前。ただし再帰巻き戻しでの誤検出を避けるため、ローカル束縛を対象とする `monotonic` は (c) のみ評価）。
   - 成功時は出力を出さない。
 - **評価規則**:
-  - comparison: 両辺が数値強制可能（数値・数値文字列、`Boolean` 除く）なら数値として `<`／`>`／`=` を比較。数値強制不可の場合、`=` は値等価、`<`／`>` は評価エラー＝違反扱い（fail-closed）。
+  - comparison: 両辺が数値強制可能（数値・数値文字列、`Boolean` 除く）なら数値として `<`／`>`／`=`／`<=`／`>=`／`!=` を比較。数値強制不可の場合、`=` は値等価、`!=` はその否定、`<`／`>`／`<=`／`>=` は評価エラー＝違反扱い（fail-closed）。
   - `monotonic(name)`／`monotonic(name, field)`: 対象を解決し数値化（未解決・フィールド欠如・非数値は違反扱い）。宣言ノードごとに前回値を保持し、2回目以降に `現在値 < 前回値` なら違反。
 - **違反時の挙動**:
   - `[Invariant] Violation: <正規形> at <line>:<column>` で始まるエラーを出し、実行を終了コード 1 で中断する。
@@ -409,13 +451,13 @@ v4.0 では同一コンテナ内の名前衝突が静的エラーとして排除
 意味を変える判断が要るため、v4段（基礎の再建）では勝手に決めず一覧化する。
 
 1. **所有コンテナ内での `properties` 書き換え構文** — **解消（裁定 1A・2A・3A、2026-12-23）**: 所有コンテナの直接 `mapping` のみが自分の `properties` を `path` ステップ `名前 := 値`（`property_update`）で書き換えられる構文を導入し、役割分担（プロパティ＝持続的内部状態の正本、`path` の値＝写像の作業値かつ状態遷移記録の正本）を §0・§2.5・§4.2・§5.1.4・§5.3・§5.4・§6.2・§6.5 に明記した。他コンテナおよび `mapping` ローカル `properties` への書き換えは静的エラーとする（実装詳細: `docs/specs/language/STATE_NOTES.md`）。
-2. **`mapping` 内部のローカル `properties` の位置づけ**: 第1公理「射は場所を持たない」・核の決定2「`properties` は `space`／`shape` の内部状態」に対し、現行 v3.2（`examples/04, 15, 16, 17`）では `mapping` 内にローカル `properties` を書いている。本書では一時ローカル束縛として引き継いだが、将来的に `let` 等の別構文へ分離するか維持するか。
-3. **入れ子 `mapping` からの親 `mapping` ローカル束縛・所有コンテナ `properties` へのアクセス範囲**: 細部の決定2「親や兄弟を探し回る方式は無し」と第2公理「`mapping` は内部に `mapping` を持てる」の交点で、内部 `mapping` が外側 `mapping` の引数や所有 `space`／`shape` の `properties` を局所名で見えるか、完全名／引数渡しのみとするか。
-4. **`init` と `end` の核語彙としての位置づけ**: 既存 `examples` 17本に頻出する `init` と `end` を、v4 の第8公理（未宣言未定義名は静的エラー）導入時に核の組み込み語彙として正式定義するか、各例で `unknown end` 等と宣言させるか。
+2. **`mapping` 内部のローカル `properties` の位置づけ** — **裁定済み（2026-12-24、Captain、裁定シート項目6）**: 現行形（一時ローカル束縛・書き換え不可）を確定仕様とする。`let` 等の別構文への分離は行わない。第1公理「射は場所を持たない」・核の決定2「`properties` は `space`／`shape` の内部状態」に対し、現行 v3.2（`examples/04, 15, 16, 17`）で `mapping` 内に書かれているローカル `properties` は、一時ローカル束縛として正式に位置づける。
+3. **入れ子 `mapping` からの親 `mapping` ローカル束縛・所有コンテナ `properties` へのアクセス範囲** — **裁定済み（2026-12-24、Captain、裁定シート項目2）**: 現行の完全分離を確定仕様とする。入れ子 `mapping` から見えるのは自身の仮引数・ローカル・直接の入れ子のみであり、外側 `mapping` の引数や所有 `space`／`shape` の `properties` は読み書きとも静的拒否とする（完全名／引数渡しのみ）。
+4. **`init` と `end` の核語彙としての位置づけ** — **裁定済み（2026-12-24、Captain、裁定シート項目8）**: `init` と `end` を核の組み込み語彙として確定する（`init` は unknown 段で採用・実装済み、`end` の最終確定が本裁定）。各例で `unknown end` 等と宣言させる方式は採らない。
 5. **`match` の網羅性**: 不一致時にエラーとするか、現状の素通り（`cv` 不変）を正とするか。
 6. **`lambda` パラメータへの値束縛**: 現状は宣言のみで値が渡らない。`cv` を束縛するか。
-7. **再帰深さ上限10の位置づけ**: 言語仕様とするか、実装制限として外すか。
-8. **入口名 `main` の固定と複数 `space` 時の入口指定**: 完全名体系導入後、入口を `<Space名>.main` として解決するか、CLI 引数で完全名指定可能にするか。
+7. **再帰深さ上限10の位置づけ** — **裁定済み（2026-12-24、Captain、裁定シート項目4）**: 実装制限として位置づけ、言語仕様には固定しない。上限値の変更は実装判断で可能とする。
+8. **入口名 `main` の固定と複数 `space` 時の入口指定** — **裁定済み（2026-12-24、Captain、裁定シート項目1）**: 現行の暫定規則（`space` 直下優先・後定義優先、`SHAPE_NOTES.md` §2-9）を確定仕様とする。複数 `main` の共存を静的エラーとはせず、CLI `--entry` の指定も必須とはしない。
 9. **初期値のない `property` の型検証と `String`/積型/`Topology<T>` の代入検証**: 未知型名や型不一致を厳格にエラーとするか。
-10. **`path` の `->` 省略・末尾 `->` の厳格化**: 正書法（`->` 必須）のみを許すか。
+10. **`path` の `->` 省略・末尾 `->` の厳格化** — **裁定済み（2026-12-24、Captain、裁定シート項目5）**: 現行パーサの受容範囲を仕様として確定する。正書法（`->` 必須）のみへの厳格化は行わない。
 11. **`path` 内の型名ステップ（状態列）と第1公理の整合**: `examples/02, 09` のような `Sphere -> Torus` 形式を第1公理（対象は呼ばれない）との関係で特別構文として維持するか改めるか。
