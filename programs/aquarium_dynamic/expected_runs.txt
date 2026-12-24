@@ -1,0 +1,9 @@
+=== Dynamic Aquarium Run (Species: Aquarium.Plankton, Boundary: Aquarium.Keeper) ===
+Day  0 | act=(init)        | water=10 | plankton=0 | events=(none)
+Day  1 | act=seed_pair     | water=10 | plankton=2 | events=+Aquarium.Plankton#1, +Aquarium.Plankton#2
+Day  2 | act=seed_one      | water=10 | plankton=3 | events=+Aquarium.Plankton#3
+Day  3 | act=wait_day      | water=10 | plankton=1 | events=-Aquarium.Plankton#1, -Aquarium.Plankton#2
+Day  4 | act=feed_and_seed | water=10 | plankton=2 | events=+Aquarium.Plankton#4
+Day  5 | act=harvest_day   | water=10 | plankton=1 | events=-Aquarium.Plankton#4
+Day  6 | act=feed_and_seed | water=10 | plankton=2 | events=+Aquarium.Plankton#5
+Summary: initial=0, spawns=5 (Aquarium.Plankton#1, Aquarium.Plankton#2, Aquarium.Plankton#3, Aquarium.Plankton#4, Aquarium.Plankton#5), despawns=3 (Aquarium.Plankton#1, Aquarium.Plankton#2, Aquarium.Plankton#4), final=2, observe_pure=7/7

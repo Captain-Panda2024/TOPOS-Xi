@@ -1,0 +1,26 @@
+// v4 sample 05: nested mapping
+// Rule shown: axiom 2 (recursive containment) applied to mappings
+// (grammar-spec v4.0 section 2.4). A mapping may define an auxiliary
+// mapping inside itself. The nested mapping is called by local name
+// inside its outer mapping, and by its full qualified name
+// "Calc.run.shout" from outside.
+
+space Calc {
+    mapping run(item: String) {
+        mapping shout(v: String) {
+            path {
+                token("SHOUT", v)
+            }
+        }
+
+        path {
+            shout(item)
+        }
+    }
+
+    mapping main() {
+        path {
+            Calc.run.shout("direct") -> run("via-run")
+        }
+    }
+}

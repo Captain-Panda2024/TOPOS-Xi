@@ -1,39 +1,100 @@
-"""TOPOS-Ξ Stage 4: IR to C99 transpiler.
+"""TOPOS-Ξ Stage 4 + v4 Stage 1: IR to C99 transpiler.
 
 Converts Stage 3 IR (IRProgram / IRSpace / StateDecl / Transition / Branch / Call)
 directly into standalone C99 source code that includes "topos_runtime.h".
-Depends strictly on src/ir.py (never imports AST nodes or SemanticAnalyzer).
+Depends strictly on src/ir.py and src/ast_nodes.LiteralStr (never imports
+SemanticAnalyzer).
+
+v4 Stage 1 changes:
+- Transitions are identified by qualified name ("Space.mapping") internally.
+- Local calls resolve ONLY within the owning space; cross-space calls require
+  qualified names ("OtherSpace.mapping").
+- Runtime variable resolution uses rt->current_space and the top local frame
+  only (no scope-chain walk, no cross-space property walk).
+- Display names printed in trace output remain local names.
+- Bare steps naming stdlib symbols mirror the Interpreter: with no current
+  value they yield the name string itself (e.g. a type-only path step
+  `Torus` prints "(out: Torus)"); unknown bare steps pass through.
 """
+import os
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 try:
+    from .ast_nodes import LiteralStr
     from .ir import (
         Branch,
         BranchCase,
         Call,
         IRInvariant,
+        IRNamedArg,
         IRNode,
         IRProgram,
+        IRShape,
         IRSpace,
         StateDecl,
+        StateUpdate,
         Transition,
     )
 except ImportError:  # direct module import (tests add src/ to sys.path)
+    from ast_nodes import LiteralStr
     from ir import (
         Branch,
         BranchCase,
         Call,
         IRInvariant,
+        IRNamedArg,
         IRNode,
         IRProgram,
+        IRShape,
         IRSpace,
         StateDecl,
+        StateUpdate,
         Transition,
     )
 
 
 EXTERNAL_PRIMITIVES = frozenset({"token", "init_pos", "read_char", "advance_pos"})
+
+
+_STDLIB_STEP_NAMES: Optional[FrozenSet[str]] = None
+
+
+def _stdlib_step_names() -> FrozenSet[str]:
+    """Names the Interpreter treats as stdlib symbols in a bare path step.
+
+    Mirrors the key set registered by src/compiler.py StdLibLoader: every
+    ``[ENTITY: name]`` plus every ``[FUNCTION: name]`` alias found in the
+    stdlib .htf files. The names are read from the data files next to this
+    module (src/stdlib/) so codegen keeps its strict dependency rule
+    (no SemanticAnalyzer / StdLibLoader import, no registration logging).
+
+    Interpreter semantics for such a bare step (execute_path ->
+    _evaluate_arg on a synthetic call): with no current value the step
+    yields the name string itself; with a current value it yields that
+    value unchanged. Unknown (non-stdlib) bare steps always pass the
+    current value through unchanged.
+    """
+    global _STDLIB_STEP_NAMES
+    if _STDLIB_STEP_NAMES is None:
+        names = set()
+        stdlib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stdlib")
+        try:
+            entries = sorted(os.listdir(stdlib_dir))
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.endswith(".htf"):
+                continue
+            try:
+                with open(os.path.join(stdlib_dir, entry), encoding="utf-8") as fh:
+                    content = fh.read()
+            except OSError:
+                continue
+            names.update(re.findall(r"\[ENTITY:\s*(\w+)\]", content))
+            names.update(re.findall(r"\[FUNCTION:\s*(\w+)\]", content))
+        _STDLIB_STEP_NAMES = frozenset(names)
+    return _STDLIB_STEP_NAMES
 
 
 def _c_ident(name: str) -> str:
@@ -78,29 +139,75 @@ def _base_type_name(type_str: str) -> str:
     return type_str
 
 
+def _display_local_name(name: str) -> str:
+    if isinstance(name, str) and not isinstance(name, LiteralStr) and "." in name:
+        return name.rsplit(".", 1)[-1]
+    return str(name)
+
+
 class _CCodegen:
     def __init__(self, program: IRProgram):
         self.program = program
         self._tmp_counter = 0
         self._helper_counter = 0
-        # Map TOPOS mapping name -> C function name (last definition wins, matching Interpreter.run)
+        # Flattened containers in pre-order declaration order:
+        # (cid, kind_label ("Space"|"Shape"), qname, IRSpace|IRShape)
+        self.containers: List[Tuple[int, str, str, Any]] = []
+        # Map TOPOS qualified mapping name ("World.Dungeon.enter") -> C function name
         self.mapping_c_names: Dict[str, str] = {}
-        # All named transitions with their assigned C function name
-        self.named_transitions: List[Tuple[str, Transition]] = []
+        # Declared unknown qualified names ("World.Forest.MistCreature")
+        self.declared_unknowns: set = set()
+        # All named transitions (direct & nested):
+        # (owner_cid (-1 if nested), owner_container_qname, tr_qname, c_name, Transition)
+        self.named_transitions: List[Tuple[int, Optional[str], str, str, Transition]] = []
         # Helper functions (lambdas and branch cases): (decl, body_lines)
         self.helper_decls: List[str] = []
         self.helper_defs: List[str] = []
-        # Per-space field deduplication map: space_idx -> {prop_name: c_field_name}
+        # Per-container field deduplication map: cid -> {prop_name: c_field_name}
         self.space_fields: Dict[int, Dict[str, str]] = {}
         # Runtime invariant state tracking (Stage 5)
         self._mono_counter = 0
         self._mono_ids: Dict[int, int] = {}
         self.mono_decls: List[str] = []
         self.spaces_with_runtime_invs: Dict[int, List[IRInvariant]] = {}
+        self.spaces_with_ready_flag: set = set()
 
     @staticmethod
     def _is_runtime_invariant(inv: IRInvariant) -> bool:
         return inv.predicate != "preserves_euler_characteristic"
+
+    def _resolve_mapping_c_name(
+        self,
+        name: str,
+        current_space: Optional[str],
+        current_mapping: Optional[str] = None,
+    ) -> Optional[str]:
+        if isinstance(name, LiteralStr):
+            return None
+        if "." in name:
+            return self.mapping_c_names.get(name)
+        if current_mapping is not None:
+            fn = self.mapping_c_names.get(f"{current_mapping}.{name}")
+            if fn is not None:
+                return fn
+        if current_space is not None:
+            return self.mapping_c_names.get(f"{current_space}.{name}")
+        return None
+
+    def _resolve_unknown_qname(
+        self,
+        name: str,
+        current_space: Optional[str],
+    ) -> Optional[str]:
+        if isinstance(name, LiteralStr):
+            return None
+        if "." in name:
+            return name if name in self.declared_unknowns else None
+        if current_space is not None:
+            qn = f"{current_space}.{name}"
+            if qn in self.declared_unknowns:
+                return qn
+        return None
 
     def _get_mono_id(self, inv: IRInvariant) -> int:
         key = id(inv)
@@ -112,7 +219,14 @@ class _CCodegen:
             self.mono_decls.append(f"static double g_mono_prev_{mid} = 0.0;")
         return self._mono_ids[key]
 
-    def _emit_invariant_check(self, inv: IRInvariant, indent: str, lines: List[str]) -> None:
+    def _emit_invariant_check(
+        self,
+        inv: IRInvariant,
+        indent: str,
+        lines: List[str],
+        current_space: Optional[str],
+        current_mapping: Optional[str] = None,
+    ) -> None:
         if not self._is_runtime_invariant(inv):
             return
         if inv.predicate == "monotonic":
@@ -129,8 +243,8 @@ class _CCodegen:
         if inv.predicate is None and inv.op:
             lines.append(f"{indent}{{")
             inner = indent + "    "
-            lv = self._emit_eval_arg(inv.left, inner, lines)
-            rv = self._emit_eval_arg(inv.right, inner, lines)
+            lv = self._emit_eval_arg(inv.left, inner, lines, current_space, current_mapping)
+            rv = self._emit_eval_arg(inv.right, inner, lines, current_space, current_mapping)
             op_ch = inv.op[0]
             lines.append(
                 f"{inner}topos_inv_check_cmp("
@@ -144,7 +258,9 @@ class _CCodegen:
         invariants: List[IRInvariant],
         indent: str,
         lines: List[str],
+        current_space: Optional[str],
         skip_local_monotonic: set = None,
+        current_mapping: Optional[str] = None,
     ) -> None:
         for inv in invariants:
             if (
@@ -154,7 +270,7 @@ class _CCodegen:
                 and inv.args[0] in skip_local_monotonic
             ):
                 continue
-            self._emit_invariant_check(inv, indent, lines)
+            self._emit_invariant_check(inv, indent, lines, current_space, current_mapping)
 
     def _next_tmp(self, prefix: str = "_t") -> str:
         self._tmp_counter += 1
@@ -165,24 +281,52 @@ class _CCodegen:
         return self._helper_counter
 
     def generate(self) -> str:
-        # 1. Assign C names to all named transitions across all spaces
+        # 1. Flatten container tree (spaces + nested shapes) in declaration order
+        #    and assign unique C names to all named transitions (direct & nested)
         map_idx = 0
-        for space in self.program.spaces:
-            for tr in space.transitions:
-                if tr.name is not None:
-                    c_name = f"topos_map_{map_idx}_{_c_ident(tr.name)}"
-                    map_idx += 1
-                    self.named_transitions.append((c_name, tr))
-                    self.mapping_c_names[tr.name] = c_name
+        space_has_mappings: set = set()
 
-        # 2. Build space structs
+        def register_transition_tree(
+            tr: Transition,
+            owner_cid: int,
+            owner_qname: Optional[str],
+            parent_qname: str,
+        ) -> None:
+            nonlocal map_idx
+            if tr.name is None:
+                return
+            tr_qname = tr.qualified_name or f"{parent_qname}.{tr.name}"
+            c_name = f"topos_map_{map_idx}_{_c_ident(tr_qname)}"
+            map_idx += 1
+            self.named_transitions.append((owner_cid, owner_qname, tr_qname, c_name, tr))
+            self.mapping_c_names[tr_qname] = c_name
+            if owner_cid >= 0:
+                space_has_mappings.add(owner_cid)
+            for sub in tr.transitions:
+                register_transition_tree(sub, -1, None, tr_qname)
+
+        def register_container_tree(container: Any, kind_label: str, qname: str) -> None:
+            cid = len(self.containers)
+            self.containers.append((cid, kind_label, qname, container))
+            for unk in container.unknowns:
+                self.declared_unknowns.add(unk.qualified_name or f"{qname}.{unk.name}")
+            for tr in container.transitions:
+                register_transition_tree(tr, cid, qname, qname)
+            for sh in container.shapes:
+                sh_qname = sh.qualified_name or f"{qname}.{sh.name}"
+                register_container_tree(sh, "Shape", sh_qname)
+
+        for space in self.program.spaces:
+            register_container_tree(space, "Space", space.qualified_name or space.name)
+
+        # 2. Build container structs (one per space / shape)
         struct_lines: List[str] = []
-        for s_idx, space in enumerate(self.program.spaces):
-            struct_type = f"ToposSpace_{s_idx}_{_c_ident(space.name)}"
+        for cid, _, qname, container in self.containers:
+            struct_type = f"ToposSpace_{cid}_{_c_ident(qname)}"
             fields: Dict[str, str] = {}
-            struct_lines.append(f"typedef struct {{")
-            if space.states:
-                for st in space.states:
+            struct_lines.append("typedef struct {")
+            if container.states:
+                for st in container.states:
                     if st.name not in fields:
                         field_name = f"prop_{_c_ident(st.name)}"
                         fields[st.name] = field_name
@@ -190,42 +334,45 @@ class _CCodegen:
             else:
                 struct_lines.append("    int _dummy;")
             struct_lines.append(f"}} {struct_type};")
-            struct_lines.append(f"static {struct_type} g_space_{s_idx};")
-            rt_invs = [inv for inv in space.invariants if self._is_runtime_invariant(inv)]
+            struct_lines.append(f"static {struct_type} g_space_{cid};")
+            rt_invs = [inv for inv in container.invariants if self._is_runtime_invariant(inv)]
             if rt_invs:
-                self.spaces_with_runtime_invs[s_idx] = rt_invs
-                struct_lines.append(f"static int g_space_ready_{s_idx} = 0;")
+                self.spaces_with_runtime_invs[cid] = rt_invs
+                if cid in space_has_mappings:
+                    self.spaces_with_ready_flag.add(cid)
+                    struct_lines.append(f"static int g_space_ready_{cid} = 0;")
             struct_lines.append("")
-            self.space_fields[s_idx] = fields
+            self.space_fields[cid] = fields
 
-        # 3. Generate definitions for all named transitions (which also populates helper_decls/defs)
+        # 3. Generate definitions for all named transitions (also populates helper_decls/defs)
         mapping_decls: List[str] = []
         mapping_defs: List[str] = []
-        for c_name, tr in self.named_transitions:
+        for owner_cid, owner_qname, tr_qname, c_name, tr in self.named_transitions:
             decl = (
                 f"static ToposValue {c_name}"
                 f"(ToposRuntime *rt, const ToposValue *args, int argc, int depth);"
             )
             mapping_decls.append(decl)
-            mapping_defs.append(self._emit_mapping_def(c_name, tr))
+            mapping_defs.append(
+                self._emit_mapping_def(owner_cid, owner_qname, tr_qname, c_name, tr)
+            )
 
-        # 3.5. Generate space invariant checker functions (if any space has runtime invariants)
+        # 3.5. Generate per-container invariant checker functions
         space_inv_decls: List[str] = []
         space_inv_defs: List[str] = []
-        if self.spaces_with_runtime_invs:
-            for s_idx, rt_invs in self.spaces_with_runtime_invs.items():
-                fn = f"topos_check_space_invs_{s_idx}"
-                space_inv_decls.append(f"static void {fn}(ToposRuntime *rt);")
-                s_lines = [f"static void {fn}(ToposRuntime *rt) {{"]
-                self._emit_invariants(rt_invs, "    ", s_lines)
-                s_lines.append("}")
-                space_inv_defs.append("\n".join(s_lines))
-            space_inv_decls.append("static void topos_check_all_space_invs(ToposRuntime *rt);")
-            all_lines = ["static void topos_check_all_space_invs(ToposRuntime *rt) {"]
-            for s_idx in self.spaces_with_runtime_invs:
-                all_lines.append(f"    if (g_space_ready_{s_idx}) topos_check_space_invs_{s_idx}(rt);")
-            all_lines.append("}")
-            space_inv_defs.append("\n".join(all_lines))
+        for cid, rt_invs in self.spaces_with_runtime_invs.items():
+            qname = self.containers[cid][2]
+            fn = f"topos_check_space_invs_{cid}"
+            space_inv_decls.append(f"static void {fn}(ToposRuntime *rt);")
+            s_lines = [
+                f"static void {fn}(ToposRuntime *rt) {{",
+                "    int _prev_space = rt->current_space;",
+                f"    rt->current_space = {cid};",
+            ]
+            self._emit_invariants(rt_invs, "    ", s_lines, qname, current_mapping=None)
+            s_lines.append("    rt->current_space = _prev_space;")
+            s_lines.append("}")
+            space_inv_defs.append("\n".join(s_lines))
 
         # 4. Generate main()
         main_def = self._emit_main()
@@ -260,25 +407,51 @@ class _CCodegen:
         parts.append("")
         return "\n".join(parts)
 
-    def _emit_eval_arg(self, arg: Any, indent: str, lines: List[str]) -> str:
-        """Emit C statements evaluating an IR argument; return the C variable name holding ToposValue."""
+    def _emit_eval_arg(
+        self,
+        arg: Any,
+        indent: str,
+        lines: List[str],
+        current_space: Optional[str],
+        current_mapping: Optional[str] = None,
+    ) -> str:
+        """Emit C statements evaluating an IR argument; return C variable holding ToposValue."""
         res = self._next_tmp("_v")
         if isinstance(arg, Call):
             if arg.name == "pair":
-                a0 = self._emit_eval_arg(arg.args[0], indent, lines) if len(arg.args) > 0 else "topos_none()"
-                a1 = self._emit_eval_arg(arg.args[1], indent, lines) if len(arg.args) > 1 else "topos_none()"
+                a0 = (
+                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    if len(arg.args) > 0
+                    else "topos_none()"
+                )
+                a1 = (
+                    self._emit_eval_arg(arg.args[1], indent, lines, current_space, current_mapping)
+                    if len(arg.args) > 1
+                    else "topos_none()"
+                )
                 lines.append(f"{indent}ToposValue {res} = topos_pair(rt, {a0}, {a1});")
                 return res
             if arg.name == "fst":
-                a0 = self._emit_eval_arg(arg.args[0], indent, lines) if len(arg.args) > 0 else "topos_none()"
+                a0 = (
+                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    if len(arg.args) > 0
+                    else "topos_none()"
+                )
                 lines.append(f"{indent}ToposValue {res} = topos_arg_fst({a0});")
                 return res
             if arg.name == "snd":
-                a0 = self._emit_eval_arg(arg.args[0], indent, lines) if len(arg.args) > 0 else "topos_none()"
+                a0 = (
+                    self._emit_eval_arg(arg.args[0], indent, lines, current_space, current_mapping)
+                    if len(arg.args) > 0
+                    else "topos_none()"
+                )
                 lines.append(f"{indent}ToposValue {res} = topos_arg_snd({a0});")
                 return res
             if arg.name in EXTERNAL_PRIMITIVES:
-                arg_vars = [self._emit_eval_arg(a, indent, lines) for a in arg.args]
+                arg_vars = [
+                    self._emit_eval_arg(a, indent, lines, current_space, current_mapping)
+                    for a in arg.args
+                ]
                 if arg_vars:
                     arr = self._next_tmp("_args")
                     init_list = ", ".join(arg_vars)
@@ -289,10 +462,12 @@ class _CCodegen:
                 else:
                     lines.append(f"{indent}ToposValue {res} = topos_ext_{arg.name}(rt, NULL, 0);")
                 return res
-            if arg.name in self.mapping_c_names:
-                fn = self.mapping_c_names[arg.name]
-                arg_vars = [self._emit_eval_arg(a, indent, lines) for a in arg.args]
-                # Interpreter._evaluate_arg calls execute_MappingDef with default depth=0
+            fn = self._resolve_mapping_c_name(arg.name, current_space, current_mapping)
+            if fn is not None:
+                arg_vars = [
+                    self._emit_eval_arg(a, indent, lines, current_space, current_mapping)
+                    for a in arg.args
+                ]
                 if arg_vars:
                     arr = self._next_tmp("_args")
                     init_list = ", ".join(arg_vars)
@@ -301,8 +476,11 @@ class _CCodegen:
                 else:
                     lines.append(f"{indent}ToposValue {res} = {fn}(rt, NULL, 0, 0);")
                 return res
-            # Fallback matching Interpreter._evaluate_arg: unknown MappingCall returns its name
             lines.append(f"{indent}ToposValue {res} = topos_str(rt, {_c_str(arg.name)});")
+            return res
+
+        if isinstance(arg, LiteralStr):
+            lines.append(f"{indent}ToposValue {res} = topos_str(rt, {_c_str(str(arg))});")
             return res
 
         if isinstance(arg, str):
@@ -317,17 +495,18 @@ class _CCodegen:
         state: StateDecl,
         indent: str,
         lines: List[str],
+        current_space: Optional[str],
         space_slot: Tuple[int, str] = None,
+        current_mapping: Optional[str] = None,
     ) -> None:
-        """Emit C statements initializing a StateDecl (space property or mapping local property)."""
+        """Emit C statements initializing a StateDecl (container property or mapping local property)."""
         val_var = self._next_tmp("_prop")
         if state.default is None:
             lines.append(f"{indent}ToposValue {val_var} = topos_none();")
         elif isinstance(state.default, Call):
-            ev = self._emit_eval_arg(state.default, indent, lines)
+            ev = self._emit_eval_arg(state.default, indent, lines, current_space, current_mapping)
             lines.append(f"{indent}ToposValue {val_var} = {ev};")
         else:
-            # Plain string default in execute_PropertyDef is kept as literal string (not resolved as var)
             lines.append(f"{indent}ToposValue {val_var} = topos_str(rt, {_c_str(str(state.default))});")
 
         base_type = _base_type_name(state.type)
@@ -338,14 +517,18 @@ class _CCodegen:
 
         if space_slot is not None:
             s_idx, field_name = space_slot
+            qname = state.qualified_name or f"{current_space}.{state.name}"
             lines.append(f"{indent}g_space_{s_idx}.{field_name} = {val_var};")
             lines.append(
-                f"{indent}topos_register_space_prop(rt, {_c_str(state.name)}, &g_space_{s_idx}.{field_name});"
+                f"{indent}topos_register_space_prop("
+                f"rt, {s_idx}, {_c_str(state.name)}, {_c_str(qname)}, {_c_str(base_type)}, &g_space_{s_idx}.{field_name});"
             )
         else:
             lines.append(f"{indent}topos_scope_set(rt, {_c_str(state.name)}, {val_var});")
 
-    def _emit_lambda_helper(self, tr: Transition) -> str:
+    def _emit_lambda_helper(
+        self, tr: Transition, current_space: Optional[str], current_mapping: Optional[str] = None
+    ) -> str:
         hid = self._next_helper_id()
         fn_name = f"topos_lambda_{hid}"
         self.helper_decls.append(
@@ -356,14 +539,16 @@ class _CCodegen:
             "    (void)depth;",
             "    topos_scope_push(rt);",
         ]
-        self._emit_steps(tr.body, "    ", lines)
+        self._emit_steps(tr.body, "    ", lines, current_space, current_mapping)
         lines.append("    topos_scope_pop(rt);")
         lines.append("    return cv;")
         lines.append("}")
         self.helper_defs.append("\n".join(lines))
         return fn_name
 
-    def _emit_case_helper(self, case: BranchCase) -> str:
+    def _emit_case_helper(
+        self, case: BranchCase, current_space: Optional[str], current_mapping: Optional[str] = None
+    ) -> str:
         hid = self._next_helper_id()
         fn_name = f"topos_case_{hid}"
         self.helper_decls.append(
@@ -374,44 +559,81 @@ class _CCodegen:
             "    (void)rt;",
             "    (void)depth;",
         ]
-        self._emit_steps(case.steps, "    ", lines)
+        self._emit_steps(case.steps, "    ", lines, current_space, current_mapping)
         lines.append("    return cv;")
         lines.append("}")
         self.helper_defs.append("\n".join(lines))
         return fn_name
 
-    def _emit_bare_dispatch(self, name: str, indent: str, lines: List[str]) -> None:
+    def _emit_bare_dispatch(
+        self,
+        name: str,
+        indent: str,
+        lines: List[str],
+        current_space: Optional[str],
+        current_mapping: Optional[str] = None,
+    ) -> None:
         if name == "fst":
             lines.append(f"{indent}cv = topos_step_fst(cv, depth);")
         elif name == "snd":
             lines.append(f"{indent}cv = topos_step_snd(cv, depth);")
         elif name == "Measurement":
             lines.append(f"{indent}cv = topos_step_measurement(rt, cv);")
-        elif name in self.mapping_c_names:
-            fn = self.mapping_c_names[name]
-            lines.append(f"{indent}if (cv.kind != TOPOS_NONE) {{")
-            lines.append(f"{indent}    ToposValue _ca[1] = {{ cv }};")
-            lines.append(f"{indent}    cv = {fn}(rt, _ca, 1, depth + 1);")
-            lines.append(f"{indent}}} else {{")
-            lines.append(f"{indent}    cv = {fn}(rt, NULL, 0, depth + 1);")
-            lines.append(f"{indent}}}")
-        elif name in EXTERNAL_PRIMITIVES:
-            lines.append(f"{indent}if (cv.kind != TOPOS_NONE) {{")
-            lines.append(f"{indent}    ToposValue _ca[1] = {{ cv }};")
-            lines.append(f"{indent}    cv = topos_ext_{name}(rt, _ca, 1);")
-            lines.append(f"{indent}}} else {{")
-            lines.append(f"{indent}    cv = topos_ext_{name}(rt, NULL, 0);")
-            lines.append(f"{indent}}}")
         else:
-            lines.append(f"{indent}/* pass-through step '{name}' */")
+            fn = self._resolve_mapping_c_name(name, current_space, current_mapping)
+            if fn is not None:
+                lines.append(f"{indent}if (cv.kind != TOPOS_NONE) {{")
+                lines.append(f"{indent}    ToposValue _ca[1] = {{ cv }};")
+                lines.append(f"{indent}    cv = {fn}(rt, _ca, 1, depth + 1);")
+                lines.append(f"{indent}}} else {{")
+                lines.append(f"{indent}    cv = {fn}(rt, NULL, 0, depth + 1);")
+                lines.append(f"{indent}}}")
+            elif name in EXTERNAL_PRIMITIVES:
+                lines.append(f"{indent}if (cv.kind != TOPOS_NONE) {{")
+                lines.append(f"{indent}    ToposValue _ca[1] = {{ cv }};")
+                lines.append(f"{indent}    cv = topos_ext_{name}(rt, _ca, 1);")
+                lines.append(f"{indent}}} else {{")
+                lines.append(f"{indent}    cv = topos_ext_{name}(rt, NULL, 0);")
+                lines.append(f"{indent}}}")
+            elif self._resolve_unknown_qname(name, current_space) is not None:
+                unk_qn = self._resolve_unknown_qname(name, current_space)
+                lines.append(f"{indent}/* declared unknown pass-through '{unk_qn}' */")
+            elif name in _stdlib_step_names():
+                # Interpreter: a bare stdlib step with no current value
+                # yields the name string itself; with a value it passes
+                # that value through (see _stdlib_step_names).
+                lines.append(f"{indent}if (cv.kind == TOPOS_NONE) {{")
+                lines.append(f"{indent}    cv = topos_str(rt, {_c_str(name)});")
+                lines.append(f"{indent}}}")
+            else:
+                lines.append(f"{indent}/* pass-through step '{name}' */")
 
-    def _emit_steps(self, steps: List[IRNode], indent: str, lines: List[str]) -> None:
+    def _emit_steps(
+        self,
+        steps: List[IRNode],
+        indent: str,
+        lines: List[str],
+        current_space: Optional[str],
+        current_mapping: Optional[str] = None,
+    ) -> None:
         for step in steps:
-            if isinstance(step, Transition):
-                fn = self._emit_lambda_helper(step)
+            if isinstance(step, StateUpdate):
+                lines.append(f"{indent}{{")
+                inner = indent + "    "
+                val_v = self._emit_eval_arg(
+                    step.value, inner, lines, current_space, current_mapping
+                )
+                lines.append(
+                    f"{inner}topos_step_update_prop(rt, {_c_str(step.target)}, {val_v}, cv, depth);"
+                )
+                lines.append(f"{indent}}}")
+            elif isinstance(step, Transition):
+                fn = self._emit_lambda_helper(step, current_space, current_mapping)
                 lines.append(f"{indent}cv = {fn}(rt, cv, depth + 1);")
             elif isinstance(step, Branch):
-                case_fns = [self._emit_case_helper(c) for c in step.cases]
+                case_fns = [
+                    self._emit_case_helper(c, current_space, current_mapping) for c in step.cases
+                ]
                 case_vals = [str(c.value).strip('"') for c in step.cases]
                 lines.append(f"{indent}{{")
                 tv = self._next_tmp("_tv")
@@ -441,63 +663,101 @@ class _CCodegen:
             elif isinstance(step, Call):
                 lines.append(f"{indent}{{")
                 inner = indent + "    "
-                if not step.args:
-                    vvar = self._next_tmp("_var")
-                    lines.append(
-                        f"{inner}ToposValue {vvar} = topos_resolve_var(rt, {_c_str(step.name)});"
-                    )
-                    lines.append(f"{inner}if ({vvar}.kind != TOPOS_NONE) {{")
-                    lines.append(f"{inner}    cv = {vvar};")
-                    lines.append(f"{inner}}} else {{")
-                    self._emit_bare_dispatch(step.name, inner + "    ", lines)
-                    lines.append(f"{inner}}}")
+                display_name = _display_local_name(step.name)
+                if not step.explicit_call and not step.args:
+                    if isinstance(step.name, LiteralStr):
+                        lines.append(f"{inner}/* literal pass-through step */")
+                    else:
+                        vvar = self._next_tmp("_var")
+                        lines.append(
+                            f"{inner}ToposValue {vvar} = topos_resolve_var(rt, {_c_str(step.name)});"
+                        )
+                        lines.append(f"{inner}if ({vvar}.kind != TOPOS_NONE) {{")
+                        lines.append(f"{inner}    cv = {vvar};")
+                        lines.append(f"{inner}}} else {{")
+                        self._emit_bare_dispatch(
+                            step.name, inner + "    ", lines, current_space, current_mapping
+                        )
+                        lines.append(f"{inner}}}")
                 else:
                     if step.name == "fst":
                         lines.append(f"{inner}cv = topos_step_fst(cv, depth);")
                     elif step.name == "snd":
                         lines.append(f"{inner}cv = topos_step_snd(cv, depth);")
                     elif step.name == "pair":
-                        a0 = self._emit_eval_arg(step.args[0], inner, lines)
+                        a0 = (
+                            self._emit_eval_arg(
+                                step.args[0], inner, lines, current_space, current_mapping
+                            )
+                            if len(step.args) > 0
+                            else "topos_none()"
+                        )
                         a1 = (
-                            self._emit_eval_arg(step.args[1], inner, lines)
+                            self._emit_eval_arg(
+                                step.args[1], inner, lines, current_space, current_mapping
+                            )
                             if len(step.args) > 1
                             else "topos_none()"
                         )
                         lines.append(f"{inner}cv = topos_pair(rt, {a0}, {a1});")
                     elif step.name == "Measurement":
                         lines.append(f"{inner}cv = topos_step_measurement(rt, cv);")
-                    elif step.name in self.mapping_c_names:
-                        fn = self.mapping_c_names[step.name]
-                        arg_vars = [self._emit_eval_arg(a, inner, lines) for a in step.args]
-                        arr = self._next_tmp("_ca")
-                        lines.append(
-                            f"{inner}ToposValue {arr}[{len(arg_vars)}] = {{ {', '.join(arg_vars)} }};"
-                        )
-                        lines.append(
-                            f"{inner}cv = {fn}(rt, {arr}, {len(arg_vars)}, depth + 1);"
-                        )
-                    elif step.name in EXTERNAL_PRIMITIVES:
-                        arg_vars = [self._emit_eval_arg(a, inner, lines) for a in step.args]
-                        arr = self._next_tmp("_ca")
-                        lines.append(
-                            f"{inner}ToposValue {arr}[{len(arg_vars)}] = {{ {', '.join(arg_vars)} }};"
-                        )
-                        lines.append(
-                            f"{inner}cv = topos_ext_{step.name}(rt, {arr}, {len(arg_vars)});"
-                        )
                     else:
-                        lines.append(f"{inner}/* pass-through call step '{step.name}' */")
-                lines.append(f"{inner}topos_print_step(depth, {_c_str(step.name)}, cv);")
+                        fn = self._resolve_mapping_c_name(
+                            step.name, current_space, current_mapping
+                        )
+                        if fn is not None:
+                            if step.args:
+                                arg_vars = [
+                                    self._emit_eval_arg(a, inner, lines, current_space, current_mapping)
+                                    for a in step.args
+                                ]
+                                arr = self._next_tmp("_ca")
+                                lines.append(
+                                    f"{inner}ToposValue {arr}[{len(arg_vars)}] = {{ {', '.join(arg_vars)} }};"
+                                )
+                                lines.append(
+                                    f"{inner}cv = {fn}(rt, {arr}, {len(arg_vars)}, depth + 1);"
+                                )
+                            else:
+                                lines.append(f"{inner}cv = {fn}(rt, NULL, 0, depth + 1);")
+                        elif step.name in EXTERNAL_PRIMITIVES:
+                            if step.args:
+                                arg_vars = [
+                                    self._emit_eval_arg(a, inner, lines, current_space, current_mapping)
+                                    for a in step.args
+                                ]
+                                arr = self._next_tmp("_ca")
+                                lines.append(
+                                    f"{inner}ToposValue {arr}[{len(arg_vars)}] = {{ {', '.join(arg_vars)} }};"
+                                )
+                                lines.append(
+                                    f"{inner}cv = topos_ext_{step.name}(rt, {arr}, {len(arg_vars)});"
+                                )
+                            else:
+                                lines.append(f"{inner}cv = topos_ext_{step.name}(rt, NULL, 0);")
+                        else:
+                            lines.append(f"{inner}/* pass-through call step '{step.name}' */")
+                lines.append(f"{inner}topos_print_step(depth, {_c_str(display_name)}, cv);")
                 lines.append(f"{indent}}}")
             else:
                 raise TypeError(f"Unsupported IR step in codegen: {type(step).__name__}")
 
-    def _emit_mapping_def(self, c_name: str, tr: Transition) -> str:
+    def _emit_mapping_def(
+        self,
+        owner_cid: int,
+        owner_qname: Optional[str],
+        tr_qname: str,
+        c_name: str,
+        tr: Transition,
+    ) -> str:
         lines: List[str] = [
             f"static ToposValue {c_name}"
             f"(ToposRuntime *rt, const ToposValue *args, int argc, int depth) {{",
             "    topos_check_depth(depth);",
             f"    topos_print_exec({_c_str(tr.name)}, depth);",
+            "    int _prev_space = rt->current_space;",
+            f"    rt->current_space = {owner_cid};",
             "    topos_scope_push(rt);",
         ]
         for idx, param in enumerate(tr.params):
@@ -505,17 +765,25 @@ class _CCodegen:
                 f"    if (argc > {idx}) topos_scope_set(rt, {_c_str(param.name)}, args[{idx}]);"
             )
         for st in tr.states:
-            self._emit_state_init(st, "    ", lines, space_slot=None)
+            self._emit_state_init(
+                st, "    ", lines, owner_qname, space_slot=None, current_mapping=tr_qname
+            )
         if tr.invariants:
-            self._emit_invariants(tr.invariants, "    ", lines)
+            self._emit_invariants(
+                tr.invariants, "    ", lines, owner_qname, current_mapping=tr_qname
+            )
         lines.append("    ToposValue cv = (argc > 0) ? args[0] : topos_none();")
-        self._emit_steps(tr.body, "    ", lines)
+        self._emit_steps(tr.body, "    ", lines, owner_qname, current_mapping=tr_qname)
         if tr.invariants:
             local_names = {p.name for p in tr.params} | {s.name for s in tr.states}
-            self._emit_invariants(tr.invariants, "    ", lines, skip_local_monotonic=local_names)
+            self._emit_invariants(
+                tr.invariants, "    ", lines, owner_qname,
+                skip_local_monotonic=local_names, current_mapping=tr_qname,
+            )
         lines.append("    topos_scope_pop(rt);")
-        if self.spaces_with_runtime_invs:
-            lines.append("    topos_check_all_space_invs(rt);")
+        if owner_cid in self.spaces_with_ready_flag:
+            lines.append(f"    if (g_space_ready_{owner_cid}) topos_check_space_invs_{owner_cid}(rt);")
+        lines.append("    rt->current_space = _prev_space;")
         lines.append("    return cv;")
         lines.append("}")
         return "\n".join(lines)
@@ -528,23 +796,42 @@ class _CCodegen:
             "    topos_runtime_init(rt);",
             '    printf("\\n--- 4. Execution (Runtime) ---\\n");',
         ]
-        for s_idx, space in enumerate(self.program.spaces):
-            lines.append(f'    printf("[Run] Entering Space: %s\\n", {_c_str(space.name)});')
-            if space.states:
-                fields = self.space_fields[s_idx]
-                for st in space.states:
-                    self._emit_state_init(st, "    ", lines, space_slot=(s_idx, fields[st.name]))
+        for cid, kind_label, qname, container in self.containers:
+            lines.append(
+                f'    printf("[Run] Entering {kind_label}: %s\\n", {_c_str(container.name)});'
+            )
+            lines.append(f"    rt->current_space = {cid};")
+            if container.states:
+                fields = self.space_fields[cid]
+                for st in container.states:
+                    self._emit_state_init(
+                        st, "    ", lines, qname, space_slot=(cid, fields[st.name]),
+                        current_mapping=None,
+                    )
             else:
-                lines.append(f"    (void)g_space_{s_idx};")
-            if s_idx in self.spaces_with_runtime_invs:
-                lines.append(f"    g_space_ready_{s_idx} = 1;")
-                lines.append(f"    topos_check_space_invs_{s_idx}(rt);")
+                lines.append(f"    (void)g_space_{cid};")
+            if cid in self.spaces_with_ready_flag:
+                lines.append(f"    g_space_ready_{cid} = 1;")
+            if cid in self.spaces_with_runtime_invs:
+                lines.append(f"    topos_check_space_invs_{cid}(rt);")
 
-        for c_name, _ in self.named_transitions:
+        lines.append("    rt->current_space = -1;")
+        for _, _, _, c_name, _ in self.named_transitions:
             lines.append(f"    (void){c_name};")
 
-        if "main" in self.mapping_c_names:
-            main_fn = self.mapping_c_names["main"]
+        top_main_candidates = [
+            c_name
+            for _, _, tr_qname, c_name, tr in self.named_transitions
+            if tr.name == "main" and tr_qname.count(".") == 1
+        ]
+        all_main_candidates = [
+            c_name
+            for _, _, _, c_name, tr in self.named_transitions
+            if tr.name == "main"
+        ]
+        main_candidates = top_main_candidates or all_main_candidates
+        if main_candidates:
+            main_fn = main_candidates[-1]
             lines.append('    printf("\\n[Entry] Calling \'main\'...\\n");')
             lines.append(f"    (void){main_fn}(rt, NULL, 0, 0);")
 
@@ -554,8 +841,121 @@ class _CCodegen:
         return "\n".join(lines)
 
 
+def _detect_dynamic_extension(ir_program: IRProgram) -> Optional[str]:
+    """Detect any dynamic generation extension feature in an IRProgram.
+
+    Returns a descriptive reason string if present, or None if the program
+    does not use the dynamic generation extension.
+    """
+    dynamic_ops = ("spawn", "despawn", "count_of", "instances_of", "for_each")
+
+    def type_has_ref(type_str: Optional[str]) -> bool:
+        if not type_str or not isinstance(type_str, str):
+            return False
+        return "Ref<" in type_str or "List<" in type_str
+
+    def expr_reason(expr: Any) -> Optional[str]:
+        if isinstance(expr, IRNamedArg):
+            return expr_reason(expr.value)
+        if isinstance(expr, Call):
+            if expr.name in dynamic_ops and (expr.explicit_call or bool(expr.args)):
+                return f"dynamic operation '{expr.name}(...)' at {expr.line}:{expr.column}"
+            for arg in expr.args:
+                r = expr_reason(arg)
+                if r is not None:
+                    return r
+        return None
+
+    def steps_reason(steps: List[IRNode]) -> Optional[str]:
+        for step in steps:
+            if isinstance(step, Call):
+                r = expr_reason(step)
+                if r is not None:
+                    return r
+            elif isinstance(step, StateUpdate):
+                r = expr_reason(step.value)
+                if r is not None:
+                    return r
+            elif isinstance(step, Branch):
+                for case in step.cases:
+                    r = steps_reason(case.steps)
+                    if r is not None:
+                        return r
+            elif isinstance(step, Transition):
+                for p in step.params:
+                    if type_has_ref(p.type):
+                        return f"reference type '{p.type}' at {p.line}:{p.column}"
+                r = steps_reason(step.body)
+                if r is not None:
+                    return r
+        return None
+
+    def transition_reason(tr: Transition) -> Optional[str]:
+        if type_has_ref(tr.input_type):
+            return f"reference type '{tr.input_type}' at {tr.line}:{tr.column}"
+        if type_has_ref(tr.output_type):
+            return f"reference type '{tr.output_type}' at {tr.line}:{tr.column}"
+        for p in tr.params:
+            if type_has_ref(p.type):
+                return f"reference type '{p.type}' at {p.line}:{p.column}"
+        for st in tr.states:
+            if type_has_ref(st.type):
+                return f"reference type '{st.type}' at {st.line}:{st.column}"
+            r = expr_reason(st.default)
+            if r is not None:
+                return r
+        for inv in tr.invariants:
+            r = expr_reason(inv.left) or expr_reason(inv.right)
+            if r is not None:
+                return r
+        r = steps_reason(tr.body)
+        if r is not None:
+            return r
+        for sub in tr.transitions:
+            r = transition_reason(sub)
+            if r is not None:
+                return r
+        return None
+
+    def container_reason(container: Any, qname: str) -> Optional[str]:
+        if isinstance(container, IRShape) and container.is_dynamic:
+            return f"dynamic shape '{qname}' at {container.line}:{container.column}"
+        for st in container.states:
+            if type_has_ref(st.type):
+                return f"reference type '{st.type}' at {st.line}:{st.column}"
+            r = expr_reason(st.default)
+            if r is not None:
+                return r
+        for inv in container.invariants:
+            r = expr_reason(inv.left) or expr_reason(inv.right)
+            if r is not None:
+                return r
+        for tr in container.transitions:
+            r = transition_reason(tr)
+            if r is not None:
+                return r
+        for sh in container.shapes:
+            sh_q = sh.qualified_name or f"{qname}.{sh.name}"
+            r = container_reason(sh, sh_q)
+            if r is not None:
+                return r
+        return None
+
+    for space in ir_program.spaces:
+        r = container_reason(space, space.qualified_name or space.name)
+        if r is not None:
+            return r
+    return None
+
+
 def ir_to_c(ir_program: IRProgram) -> str:
     """Transpile a Stage 3 IRProgram into C99 source code."""
     if not isinstance(ir_program, IRProgram):
         raise TypeError(f"Expected IRProgram, got {type(ir_program).__name__}")
+    dyn_reason = _detect_dynamic_extension(ir_program)
+    if dyn_reason is not None:
+        raise NotImplementedError(
+            f"C codegen does not support the dynamic generation extension ({dyn_reason}); "
+            f"use the Python interpreter ('topos.py run') instead"
+        )
     return _CCodegen(ir_program).generate()

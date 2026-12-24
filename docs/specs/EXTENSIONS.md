@@ -9,8 +9,8 @@
 `docs/specs/language/axioms.md` が定める4層構造（公理／言語標準／拡張／デザインパターン）に対し、本一覧の「分類」列は次の通り対応付ける。
 
 - **言語標準**（計15本）: 第1層「公理」（最上位正本 `axioms.md` 1本）および第2層「言語標準」（規範文書・目次・開発記録・管理文書 14本）。規範として効力を持つのは v4 規範文書5本（`axioms.md`、`grammar-spec.md`、`core-freeze.md`、`EXTENSIONS.md`、`v4-gap-inventory.md`）であり、旧 v3 文書や目次は改訂待ち・参考扱いとする。
-- **拡張**（計20本）: 第3層「拡張」。核の凍結範囲外。核の決定4・細部の決定5により**量子関連はすべて拡張**、細部の決定6により **Observable は拡張**に分類する。未実装の stdlib 仕様群および旧 v3 設計メモ群も拡張に分類する。
-- **デザインパターン**（計4本）: 第4層「デザインパターン」。`docs/patterns/` 配下。パターンが公理に反する場合はパターンを捨てる（`axioms.md`）。
+- **拡張**（計21本）: 第3層「拡張」。核の凍結範囲外。核の決定4・細部の決定5により**量子関連はすべて拡張**、細部の決定6により **Observable は拡張**に分類する。動的生成拡張（`DYNAMIC_NOTES.md`）、未実装の stdlib 仕様群および旧 v3 設計メモ群も拡張に分類する。
+- **デザインパターン**（計4本＋v4第1集5本）: 第4層「デザインパターン」。旧 v3 パターンは `docs/patterns/` 配下。v4 パターン第1集（README＋4パターン）は `docs/specs/patterns-v4/` 配下にあり、こちらが現行のパターン集である。パターンが公理に反する場合はパターンを捨てる（`axioms.md`）。
 
 ### 分類サマリー
 
@@ -20,9 +20,9 @@
 | 言語標準 | 第2層：言語標準（v4 規範・管理正本） | 4 |
 | 言語標準 | 第2層：言語標準（旧 v3 文書・目次・記録・スタブ） | 10 |
 | **言語標準 小計** | | **15** |
-| **拡張** | 第3層：拡張（量子・Observable・旧 v3 拡張設計メモ・未実装 stdlib） | **20** |
-| **デザインパターン** | 第4層：デザインパターン（`docs/patterns/`） | **4** |
-| **総計（`docs/` 配下全 `.md` 実ファイル数と一致）** | | **39** |
+| **拡張** | 第3層：拡張（動的生成拡張・量子・Observable・旧 v3 拡張設計メモ・未実装 stdlib） | **21** |
+| **デザインパターン** | 第4層：デザインパターン（旧 `docs/patterns/` 4本＋v4第1集 `docs/specs/patterns-v4/` 5本） | **9** |
+| **総計** | | **45** |
 
 ---
 
@@ -50,7 +50,7 @@
 | 18 | `docs/specs/language/core-language-spec.md` | 拡張 | 拡張 | 旧 v3.0 設計メモ（量子・Observable・依存型等を含む。`core-freeze.md` §2 で拡張扱い） |
 | 19 | `docs/specs/language/grammar-spec.md` | 言語標準 | 言語標準 | **v4.0 規範正本（全面改訂）**：公理準拠の核文法・型・意味論 |
 | 20 | `docs/specs/language/memory-model-spec.md` | 拡張 | 拡張 | 旧 v3.0 Draft 設計メモ（`core-freeze.md` §2 で拡張扱い） |
-| 21 | `docs/specs/language/namespace-spec.md` | 拡張 | 拡張 | 旧 v3.0 設計メモ（住所規則は `grammar-spec.md` v4.0 が規範） |
+| 21 | `docs/specs/language/namespace-spec.md` | 拡張 | 拡張 | 旧 v3.0 設計メモ（完全名規則は `grammar-spec.md` v4.0 が規範） |
 | 22 | `docs/specs/language/operator-spec.md` | 拡張 | 拡張 | 旧 v3.0 設計メモ（中置演算子等は核外。`core-freeze.md` §2） |
 | 23 | `docs/specs/language/type-system-spec.md` | 拡張 | 拡張 | 旧 v3.0 設計メモ（量子型・依存型等を含む。核の型は `grammar-spec.md` v4.0 が規範） |
 | 24 | `docs/specs/language/v4-gap-inventory.md` | 言語標準 | 言語標準 | **v4 管理正本（新設）**：公理8条・決定7項目と実コードの差分棚卸し |
@@ -69,6 +69,7 @@
 | 37 | `docs/specs/stdlib/security-spec.md` | 拡張 | 拡張 | v3.0 Draft（未実装 stdlib 拡張仕様・量子暗号記述を含む） |
 | 38 | `docs/specs/stdlib/string-processing-spec.md` | 拡張 | 拡張 | v3.0 Draft（未実装 stdlib 拡張仕様） |
 | 39 | `docs/tutorials/README.md` | 言語標準 | 言語標準 | ユーザードキュメント群目次（非規範） |
+| 40 | `docs/specs/language/DYNAMIC_NOTES.md` | **拡張** | **拡張** | **動的生成拡張（実装済み・Python 解釈系；段4初形＋段5a最小拡張2件）**：`dynamic shape`（種）・`Ref<Species>`・`List<Ref<Species>>`・`spawn(Species, prop = val, ...)`・`despawn`・`count_of`・`instances_of`・`for_each`・`<ref>.<mapping>` の設計・発行名規則・解釈・未決事項。C 変換は対象外（明示拒否）。検証: `tests/test_dynamic_ext.py`・`tests/test_dynamic2_ext.py`、実績: `programs/aquarium_dynamic/` |
 
 ---
 

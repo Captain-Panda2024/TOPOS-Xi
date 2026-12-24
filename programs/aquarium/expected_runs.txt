@@ -1,0 +1,47 @@
+=== Run 1: Aqua Dome (Observation-Only / Input Point Closed) ===
+Day  0 | act=(init)       | water=10 | plant= 1 | NeonTetra(h=1,ALIVE) Guppy(h=2,ALIVE) Platy(h=1,ALIVE) | inv=OK
+Day  1 | act=(none)       | water= 8 | plant= 2 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day  2 | act=(none)       | water= 6 | plant= 3 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day  3 | act=(none)       | water= 5 | plant= 4 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day  4 | act=(none)       | water= 4 | plant= 5 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Day  5 | act=(none)       | water= 3 | plant= 6 | NeonTetra(h=6,ALIVE) Guppy(h=7,ALIVE) Platy(h=6,ALIVE) | inv=OK
+Day  6 | act=(none)       | water= 2 | plant= 7 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day  7 | act=(none)       | water= 1 | plant= 8 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day  8 | act=(none)       | water= 1 | plant= 9 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day  9 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 10 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 11 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 12 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 13 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 14 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 15 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 16 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 17 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 18 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 19 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Day 20 | act=(none)       | water= 1 | plant=10 | NeonTetra(h=7,DEAD) Guppy(h=8,DEAD) Platy(h=7,DEAD) | inv=VIOLATION(wq<=2)
+Summary (aquadome): days=20, all_survived=False, first_death_day=6, first_invariant_violation_day=6, observe_pure=21/21
+
+=== Run 2: Game (Keeper Interventions via External Policy) ===
+Day  0 | act=(init)       | water=10 | plant= 1 | NeonTetra(h=1,ALIVE) Guppy(h=2,ALIVE) Platy(h=1,ALIVE) | inv=OK
+Day  1 | act=do_nothing   | water= 8 | plant= 2 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day  2 | act=do_nothing   | water= 6 | plant= 3 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day  3 | act=do_nothing   | water= 5 | plant= 4 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day  4 | act=change_water | water= 8 | plant= 5 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Day  5 | act=feed         | water= 7 | plant= 6 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day  6 | act=do_nothing   | water= 6 | plant= 7 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day  7 | act=do_nothing   | water= 5 | plant= 8 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day  8 | act=change_water | water= 8 | plant= 9 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Day  9 | act=feed         | water= 7 | plant=10 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day 10 | act=do_nothing   | water= 6 | plant=10 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day 11 | act=do_nothing   | water= 5 | plant=10 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day 12 | act=change_water | water= 8 | plant=10 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Day 13 | act=feed         | water= 7 | plant=10 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day 14 | act=do_nothing   | water= 6 | plant=10 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day 15 | act=do_nothing   | water= 5 | plant=10 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day 16 | act=change_water | water= 8 | plant=10 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Day 17 | act=feed         | water= 7 | plant=10 | NeonTetra(h=2,ALIVE) Guppy(h=3,ALIVE) Platy(h=2,ALIVE) | inv=OK
+Day 18 | act=do_nothing   | water= 6 | plant=10 | NeonTetra(h=3,ALIVE) Guppy(h=4,ALIVE) Platy(h=3,ALIVE) | inv=OK
+Day 19 | act=do_nothing   | water= 5 | plant=10 | NeonTetra(h=4,ALIVE) Guppy(h=5,ALIVE) Platy(h=4,ALIVE) | inv=OK
+Day 20 | act=change_water | water= 8 | plant=10 | NeonTetra(h=5,ALIVE) Guppy(h=6,ALIVE) Platy(h=5,ALIVE) | inv=OK
+Summary (game): days=20, all_survived=True, first_death_day=None, first_invariant_violation_day=None, observe_pure=21/21

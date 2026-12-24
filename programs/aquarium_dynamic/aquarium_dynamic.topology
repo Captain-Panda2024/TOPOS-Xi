@@ -1,0 +1,430 @@
+// TOPOS-Xi Dynamic Generation Extension Benchmark: Plankton Aquarium
+// Demonstrates the dynamic generation extension alongside v4 static boundary enforcement:
+//   - `dynamic shape Plankton` declares a species template inside `space Aquarium`.
+//   - Instances are dynamically spawned (`spawn(Plankton)`) and despawned (`despawn(slot)`)
+//     inside `Aquarium`'s mappings, receiving monotonic world-issued qualified names
+//     `Aquarium.Plankton#1`, `Aquarium.Plankton#2`, ...
+//   - References are stored and passed as typed values (`Ref<Plankton>` / `Ref<Aquarium.Plankton>`).
+//   - Individual operations (`slot.tick()`, `slot.nourish()`) are statically checked against
+//     the `Plankton` species definition and respect property ownership.
+//   - Population is observed via `count_of(Plankton)` inside `Aquarium`'s `boundary mapping`,
+//     exposed strictly through `boundary shape Keeper`'s pure `observe mapping observe()`.
+
+space Aquarium {
+    properties {
+        day: String = "0"
+        water: String = "10"
+        slot1: Ref<Plankton>
+        slot2: Ref<Plankton>
+        slot3: Ref<Plankton>
+        slot4: Ref<Plankton>
+        s1_active: String = "no"
+        s2_active: String = "no"
+        s3_active: String = "no"
+        s4_active: String = "no"
+        invariant water > 0
+    }
+
+    // --- Pure discrete arithmetic helpers ---
+
+    mapping emit(v: String) -> String {
+        path {
+            v
+        }
+    }
+
+    mapping inc_small(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                _ -> { path { emit("9") } }
+            }
+        }
+    }
+
+    mapping dec_small(n: String) -> String {
+        path {
+            match(n) {
+                "5" -> { path { emit("4") } }
+                "4" -> { path { emit("3") } }
+                "3" -> { path { emit("2") } }
+                "2" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping add_two_cap5(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("2") } }
+                "1" -> { path { emit("3") } }
+                "2" -> { path { emit("4") } }
+                _ -> { path { emit("5") } }
+            }
+        }
+    }
+
+    mapping energy_alive(e: String) -> String {
+        path {
+            match(e) {
+                "0" -> { path { emit("dead") } }
+                _ -> { path { emit("alive") } }
+            }
+        }
+    }
+
+    // --- Dynamic Species: Plankton ---
+    // Each spawned individual owns its own persistent energy, age, and alive properties.
+
+    dynamic shape Plankton {
+        properties {
+            energy: String = "2"
+            age: String = "0"
+            alive: String = "alive"
+            invariant energy < 10
+        }
+
+        mapping tick() -> String {
+            properties {
+                na: String = Aquarium.inc_small(age)
+                ne: String = Aquarium.dec_small(energy)
+                nl: String = Aquarium.energy_alive(ne)
+            }
+            path {
+                age := na ->
+                energy := ne ->
+                alive := nl ->
+                alive
+            }
+        }
+
+        mapping nourish() -> String {
+            properties {
+                ne: String = Aquarium.add_two_cap5(energy)
+            }
+            path {
+                energy := ne ->
+                energy
+            }
+        }
+
+        boundary mapping status() -> LexedToken {
+            path {
+                token("Plankton", pair(age, pair(energy, alive)))
+            }
+        }
+    }
+
+    // --- Aquarium-owned population lifecycle mappings ---
+
+    mapping bloom_one() {
+        path {
+            match(s1_active) {
+                "no" -> {
+                    path {
+                        slot1 := spawn(Plankton) ->
+                        s1_active := "yes"
+                    }
+                }
+                _ -> {
+                    path {
+                        match(s2_active) {
+                            "no" -> {
+                                path {
+                                    slot2 := spawn(Plankton) ->
+                                    s2_active := "yes"
+                                }
+                            }
+                            _ -> {
+                                path {
+                                    match(s3_active) {
+                                        "no" -> {
+                                            path {
+                                                slot3 := spawn(Plankton) ->
+                                                s3_active := "yes"
+                                            }
+                                        }
+                                        _ -> {
+                                            path {
+                                                match(s4_active) {
+                                                    "no" -> {
+                                                        path {
+                                                            slot4 := spawn(Plankton) ->
+                                                            s4_active := "yes"
+                                                        }
+                                                    }
+                                                    _ -> { path { day } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping feed_live() {
+        path {
+            match(s1_active) {
+                "yes" -> { path { slot1.nourish() } }
+                _ -> { path { day } }
+            } ->
+            match(s2_active) {
+                "yes" -> { path { slot2.nourish() } }
+                _ -> { path { day } }
+            } ->
+            match(s3_active) {
+                "yes" -> { path { slot3.nourish() } }
+                _ -> { path { day } }
+            } ->
+            match(s4_active) {
+                "yes" -> { path { slot4.nourish() } }
+                _ -> { path { day } }
+            }
+        }
+    }
+
+    mapping cull_if_dead_s1(st: String) {
+        path {
+            match(st) {
+                "dead" -> {
+                    path {
+                        despawn(slot1) ->
+                        s1_active := "no"
+                    }
+                }
+                _ -> { path { st } }
+            }
+        }
+    }
+
+    mapping cull_if_dead_s2(st: String) {
+        path {
+            match(st) {
+                "dead" -> {
+                    path {
+                        despawn(slot2) ->
+                        s2_active := "no"
+                    }
+                }
+                _ -> { path { st } }
+            }
+        }
+    }
+
+    mapping cull_if_dead_s3(st: String) {
+        path {
+            match(st) {
+                "dead" -> {
+                    path {
+                        despawn(slot3) ->
+                        s3_active := "no"
+                    }
+                }
+                _ -> { path { st } }
+            }
+        }
+    }
+
+    mapping cull_if_dead_s4(st: String) {
+        path {
+            match(st) {
+                "dead" -> {
+                    path {
+                        despawn(slot4) ->
+                        s4_active := "no"
+                    }
+                }
+                _ -> { path { st } }
+            }
+        }
+    }
+
+    mapping tick_slots() {
+        path {
+            match(s1_active) {
+                "yes" -> { path { cull_if_dead_s1(slot1.tick()) } }
+                _ -> { path { day } }
+            } ->
+            match(s2_active) {
+                "yes" -> { path { cull_if_dead_s2(slot2.tick()) } }
+                _ -> { path { day } }
+            } ->
+            match(s3_active) {
+                "yes" -> { path { cull_if_dead_s3(slot3.tick()) } }
+                _ -> { path { day } }
+            } ->
+            match(s4_active) {
+                "yes" -> { path { cull_if_dead_s4(slot4.tick()) } }
+                _ -> { path { day } }
+            }
+        }
+    }
+
+    mapping harvest_one() {
+        path {
+            match(s1_active) {
+                "yes" -> {
+                    path {
+                        despawn(slot1) ->
+                        s1_active := "no"
+                    }
+                }
+                _ -> {
+                    path {
+                        match(s2_active) {
+                            "yes" -> {
+                                path {
+                                    despawn(slot2) ->
+                                    s2_active := "no"
+                                }
+                            }
+                            _ -> {
+                                path {
+                                    match(s3_active) {
+                                        "yes" -> {
+                                            path {
+                                                despawn(slot3) ->
+                                                s3_active := "no"
+                                            }
+                                        }
+                                        _ -> {
+                                            path {
+                                                match(s4_active) {
+                                                    "yes" -> {
+                                                        path {
+                                                            despawn(slot4) ->
+                                                            s4_active := "no"
+                                                        }
+                                                    }
+                                                    _ -> { path { day } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping advance_day() -> String {
+        properties {
+            nd: String = inc_small(day)
+        }
+        path {
+            day := nd ->
+            tick_slots() ->
+            day
+        }
+    }
+
+    // --- Boundary-only observation accessors ---
+
+    boundary mapping plankton_count() -> Number {
+        path {
+            count_of(Plankton)
+        }
+    }
+
+    boundary mapping env_summary() -> LexedToken {
+        path {
+            token("Summary", pair(token("Day", day), pair(token("Water", water), token("PlanktonCount", count_of(Plankton)))))
+        }
+    }
+
+    // --- Boundary Shape: Keeper (Observation Point + Input Point) ---
+
+    boundary shape Keeper {
+        properties {
+            role: String = "Keeper"
+        }
+
+        input decision
+
+        observe mapping observe() -> LexedToken {
+            properties {
+                summary: LexedToken = Aquarium.env_summary()
+            }
+            path {
+                token(role, summary)
+            }
+        }
+
+        mapping seed_pair() {
+            path {
+                decision ->
+                Aquarium.advance_day() ->
+                Aquarium.bloom_one() ->
+                Aquarium.bloom_one()
+            }
+        }
+
+        mapping seed_one() {
+            path {
+                decision ->
+                Aquarium.advance_day() ->
+                Aquarium.bloom_one()
+            }
+        }
+
+        mapping wait_day() {
+            path {
+                decision ->
+                Aquarium.advance_day()
+            }
+        }
+
+        mapping feed_and_seed() {
+            path {
+                decision ->
+                Aquarium.feed_live() ->
+                Aquarium.advance_day() ->
+                Aquarium.bloom_one()
+            }
+        }
+
+        mapping harvest_day() {
+            path {
+                decision ->
+                Aquarium.advance_day() ->
+                Aquarium.harvest_one()
+            }
+        }
+
+        mapping run_demo() -> LexedToken {
+            path {
+                decision ->
+                observe() ->
+                seed_pair() ->
+                observe() ->
+                seed_one() ->
+                observe() ->
+                wait_day() ->
+                observe() ->
+                feed_and_seed() ->
+                observe() ->
+                harvest_day() ->
+                observe() ->
+                feed_and_seed() ->
+                observe()
+            }
+        }
+    }
+}

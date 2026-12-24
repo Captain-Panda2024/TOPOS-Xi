@@ -1,0 +1,38 @@
+// v4 sample 03: shape basics
+// Rule shown: core decision 1 and detail decision 1 (grammar-spec v4.0
+// section 2.2). A shape is an object inside a space, written in the same
+// form as a space, holding its own properties and mappings. A shape is
+// not callable; the only interface to the outside is its mappings' types.
+// World.main reaches the shape's mapping by the qualified name
+// "World.Inn.check_in".
+
+space World {
+    properties {
+        world_name: String = "Terra"
+    }
+
+    shape Inn {
+        properties {
+            rooms: Number = 4
+            label: String = "Rested"
+        }
+
+        mapping greet(guest: String) {
+            path {
+                token(label, guest)
+            }
+        }
+
+        mapping check_in(guest: String) {
+            path {
+                greet(guest)
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            World.Inn.check_in(world_name)
+        }
+    }
+}

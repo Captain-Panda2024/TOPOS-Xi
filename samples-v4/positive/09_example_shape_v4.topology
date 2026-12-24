@@ -1,0 +1,32 @@
+// v4 sample 09: ExampleShape, rewritten for the v4 core
+// Source: docs/specs/language/core-language-spec.md section 3.2,
+// "shape ExampleShape" (audit fragment #2, classification B: two plain
+// grammar errors). The v3 text used the reserved word "transform" as a
+// mapping name and gave the mapping no path block; both are errors
+// under the v3 grammar already, and under v4 as well. This rewrite
+// keeps the intent -- a shape holding properties and one transformation
+// mapping -- in correct v4 form: the shape sits inside a space, the
+// mapping is named "reshape", and its path block is present. The two
+// original defects are preserved as negative samples
+// (samples-v4/negative/04_reserved_word_mapping.topology and
+// 05_missing_path.topology).
+
+space ShapeCatalog {
+    shape ExampleShape {
+        properties {
+            sides: Number = 4
+        }
+
+        mapping reshape() {
+            path {
+                token("sides", sides)
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            ShapeCatalog.ExampleShape.reshape
+        }
+    }
+}

@@ -73,7 +73,10 @@ typedef struct {
 } ToposScope;
 
 typedef struct {
+    int space_id; /* owning container id (space or shape) */
     const char *name;
+    const char *qualified_name;
+    const char *type_name;
     ToposValue *slot;
 } ToposSpaceProp;
 
@@ -92,6 +95,7 @@ typedef struct {
     ToposSpaceProp *space_props;
     size_t space_prop_len;
     size_t space_prop_cap;
+    int current_space;
 } ToposRuntime;
 
 typedef struct {
@@ -457,13 +461,16 @@ static inline ToposValue topos_coerce_property(ToposRuntime *rt, const char *typ
         return topos_qubit_init(rt, val);
     }
     if (strcmp(type_name, "Number") == 0) {
-        double d = 0.0;
-        if (topos_to_double(val, &d)) {
-            return topos_number(d);
+        if (val.kind != TOPOS_BOOL) {
+            double d = 0.0;
+            if (topos_to_double(val, &d)) {
+                return topos_number(d);
+            }
         }
         return val;
     }
     if (strcmp(type_name, "Boolean") == 0) {
+        if (val.kind == TOPOS_BOOL) return val;
         int is_true = (val.kind == TOPOS_STRING && strcmp(val.as.str, "true") == 0);
         return topos_bool(is_true);
     }
@@ -518,7 +525,14 @@ static inline void topos_scope_set(ToposRuntime *rt, const char *name, ToposValu
     s->len++;
 }
 
-static inline void topos_register_space_prop(ToposRuntime *rt, const char *name, ToposValue *slot) {
+static inline void topos_register_space_prop(
+    ToposRuntime *rt,
+    int space_id,
+    const char *name,
+    const char *qualified_name,
+    const char *type_name,
+    ToposValue *slot
+) {
     if (rt->space_prop_len >= rt->space_prop_cap) {
         size_t new_cap = rt->space_prop_cap ? rt->space_prop_cap * 2 : 16;
         ToposSpaceProp *p = (ToposSpaceProp *)realloc(
@@ -528,23 +542,87 @@ static inline void topos_register_space_prop(ToposRuntime *rt, const char *name,
         rt->space_props = p;
         rt->space_prop_cap = new_cap;
     }
+    rt->space_props[rt->space_prop_len].space_id = space_id;
     rt->space_props[rt->space_prop_len].name = name;
+    rt->space_props[rt->space_prop_len].qualified_name = qualified_name;
+    rt->space_props[rt->space_prop_len].type_name = type_name;
     rt->space_props[rt->space_prop_len].slot = slot;
     rt->space_prop_len++;
 }
 
+static inline void topos_step_update_prop(
+    ToposRuntime *rt,
+    const char *target,
+    ToposValue new_val,
+    ToposValue cv,
+    int depth
+) {
+    if (rt->current_space >= 0 && target) {
+        int is_qual = (strchr(target, '.') != NULL);
+        for (size_t i = 0; i < rt->space_prop_len; ++i) {
+            ToposSpaceProp *sp = &rt->space_props[i];
+            if (sp->space_id != rt->current_space) continue;
+            const char *cmp = is_qual ? sp->qualified_name : sp->name;
+            if (strcmp(cmp, target) == 0) {
+                ToposValue coerced = topos_coerce_property(rt, sp->type_name, new_val);
+                ToposValue old_val = *(sp->slot);
+                *(sp->slot) = coerced;
+                for (int k = 0; k < depth + 1; ++k) fputs("  ", stdout);
+                printf("  [Update] %s: ", sp->qualified_name);
+                topos_print_str(old_val);
+                fputs(" -> ", stdout);
+                topos_print_str(coerced);
+                putchar('\n');
+                for (int k = 0; k < depth + 1; ++k) fputs("  ", stdout);
+                printf("  -> Step: %s := ", sp->name);
+                topos_print_str(coerced);
+                fputs(" (out: ", stdout);
+                topos_print_str(cv);
+                fputs(")\n", stdout);
+                return;
+            }
+        }
+    }
+    const char *display = target ? strrchr(target, '.') : NULL;
+    display = display ? (display + 1) : (target ? target : "");
+    for (int k = 0; k < depth + 1; ++k) fputs("  ", stdout);
+    printf("  -> Step: %s := ", display);
+    topos_print_str(new_val);
+    fputs(" (out: ", stdout);
+    topos_print_str(cv);
+    fputs(")\n", stdout);
+}
+
 static inline ToposValue topos_resolve_var(ToposRuntime *rt, const char *name) {
-    for (size_t i = rt->scope_len; i > 0; --i) {
-        ToposScope *s = &rt->scopes[i - 1];
+    if (!name) return topos_none();
+    /* Qualified property name: only accessible within its owning container (space or shape) */
+    if (strchr(name, '.') != NULL) {
+        if (rt->current_space >= 0) {
+            for (size_t i = 0; i < rt->space_prop_len; ++i) {
+                if (rt->space_props[i].space_id == rt->current_space &&
+                    strcmp(rt->space_props[i].qualified_name, name) == 0) {
+                    return *rt->space_props[i].slot;
+                }
+            }
+        }
+        return topos_none();
+    }
+    /* Local name: check ONLY the current local frame (no scope-chain walk) */
+    if (rt->scope_len > 0) {
+        ToposScope *s = &rt->scopes[rt->scope_len - 1];
         for (size_t j = 0; j < s->len; ++j) {
             if (strcmp(s->items[j].name, name) == 0) {
                 return s->items[j].value;
             }
         }
     }
-    for (size_t i = 0; i < rt->space_prop_len; ++i) {
-        if (strcmp(rt->space_props[i].name, name) == 0) {
-            return *rt->space_props[i].slot;
+    /* Owning container (space or shape) properties ONLY (no cross-container walk) */
+    if (rt->current_space >= 0) {
+        for (size_t i = 0; i < rt->space_prop_len; ++i) {
+            if (rt->space_props[i].space_id == rt->current_space &&
+                strcmp(rt->space_props[i].name, name) == 0) {
+                return *rt->space_props[i].slot;
+            }
         }
     }
     return topos_none();
@@ -564,6 +642,7 @@ static inline void topos_runtime_init(ToposRuntime *rt) {
     rt->space_props = NULL;
     rt->space_prop_len = 0;
     rt->space_prop_cap = 0;
+    rt->current_space = -1;
     void *heap_probe = malloc(16);
     uintptr_t h_addr = (uintptr_t)heap_probe;
     free(heap_probe);
@@ -673,10 +752,14 @@ static inline ToposValue topos_step_measurement(ToposRuntime *rt, ToposValue cv)
         char res = topos_qubit_measure(cv.as.qubit);
         return topos_str(rt, res == '0' ? "0" : "1");
     }
-    for (size_t i = 0; i < rt->space_prop_len; ++i) {
-        ToposValue *slot = rt->space_props[i].slot;
-        if (slot && slot->kind == TOPOS_QUBIT) {
-            topos_qubit_measure(slot->as.qubit);
+    if (rt->current_space >= 0) {
+        for (size_t i = 0; i < rt->space_prop_len; ++i) {
+            if (rt->space_props[i].space_id == rt->current_space) {
+                ToposValue *slot = rt->space_props[i].slot;
+                if (slot && slot->kind == TOPOS_QUBIT) {
+                    topos_qubit_measure(slot->as.qubit);
+                }
+            }
         }
     }
     return cv;

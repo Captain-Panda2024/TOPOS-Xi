@@ -1,0 +1,49 @@
+// v4 sample 11: ErrorHandler, rewritten for the v4 core
+// Source: docs/specs/language/type-system-spec.md section 4.2,
+// "shape ErrorHandler" (audit fragment #13, classification C: a valid
+// shape definition rejected only because it stood at top level, where
+// v4 grammar section 2.1 allows space definitions only). This rewrite
+// keeps the intent -- an error-handling shape whose handle_error path
+// runs detection, classification, message generation, and fix
+// suggestion in order -- placed inside a space, with every step
+// defined as a mapping of the shape.
+
+space Diagnostics {
+    shape ErrorHandler {
+        mapping detect_error() {
+            path {
+                token("detect", "scan")
+            }
+        }
+
+        mapping classify_error() {
+            path {
+                token("classify", "kind")
+            }
+        }
+
+        mapping generate_message() {
+            path {
+                token("message", "text")
+            }
+        }
+
+        mapping suggest_fix() {
+            path {
+                token("fix", "hint")
+            }
+        }
+
+        mapping handle_error() {
+            path {
+                detect_error -> classify_error -> generate_message -> suggest_fix
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            Diagnostics.ErrorHandler.handle_error
+        }
+    }
+}

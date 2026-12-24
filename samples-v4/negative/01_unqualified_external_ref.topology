@@ -1,0 +1,22 @@
+// NEGATIVE SAMPLE -- expected result: REJECTED at the semantic stage.
+// Rule violated: detail decision 2 (grammar-spec v4.0 section 4.1).
+// A mapping of another container may only be referenced by its full
+// qualified name. FrontDesk.main writes the bare name "greet", which
+// belongs to Library; the correct form is "Library.greet" (see
+// samples-v4/positive/02_qualified_reference.topology).
+
+space Library {
+    mapping greet() {
+        path {
+            end
+        }
+    }
+}
+
+space FrontDesk {
+    mapping main() {
+        path {
+            greet
+        }
+    }
+}

@@ -1,0 +1,906 @@
+// TOPOS-Xi Stage 5b Real Program: Closed-Tank Biological Simulation (`biosim.topology`)
+//
+// Models a closed aquatic ecosystem (`space BioTank`) populated by dynamically spawned
+// individuals (`dynamic shape Organism`) observed strictly through a pure boundary
+// observer (`boundary shape Keeper`).
+//
+// Design Principles:
+//   - Zero fixed slots, zero alive flags, zero text-side population cap.
+//   - Population size, booms, crashes, recovery, and trait-distribution shifts emerge
+//     strictly from local rules (no day-scripted spawning, feeding, or culling):
+//       1. Density-dependent environmental feedback (`food` and `water` react to `count_of(Organism)`).
+//       2. Individual aging, maturation, and senescence (`age`, `stage`) per trait lifespan.
+//       3. Trait-dependent feeding and environmental stress metabolism (`fast` / `steady` / `hardy`).
+//       4. Dual mortality: lifespan death (`senescent`) and environmental death (`energy == "0"`),
+//          enforced via immediate `despawn(org)`.
+//       5. Condition-driven reproduction of mature individuals with `spawn(Organism, ...)` trait
+//          inheritance and a deterministic birth-cycle mutation rule (no randomness).
+//   - Observation through `boundary shape Keeper` (`observe mapping observe()`) exposes
+//     environment, total population (`count_of(Organism)`), trait distribution, max generation,
+//     and daily birth/death breakdown while strictly preserving observation purity.
+
+space BioTank {
+    properties {
+        day: String = "0"
+        food: String = "9"
+        water: String = "10"
+        mut_phase: String = "0"
+        // Live census snapshot recomputed from `instances_of(Organism)` at the end of
+        // every world transition so `Keeper.observe()` remains statically and dynamically pure.
+        count_fast: String = "0"
+        count_steady: String = "0"
+        count_hardy: String = "0"
+        max_gen: String = "0"
+        // Daily event counters (reset each day) distinguishing reproduction and mortality causes.
+        day_births: String = "0"
+        day_sen_deaths: String = "0"
+        day_env_deaths: String = "0"
+        invariant food < 11
+        invariant water < 11
+    }
+
+    // --- Pure discrete arithmetic & classification helpers (no arithmetic operators in language) ---
+
+    mapping emit(v: String) -> String {
+        path { v }
+    }
+
+    mapping inc_count(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                "9" -> { path { emit("10") } }
+                "10" -> { path { emit("11") } }
+                "11" -> { path { emit("12") } }
+                "12" -> { path { emit("13") } }
+                "13" -> { path { emit("14") } }
+                "14" -> { path { emit("15") } }
+                "15" -> { path { emit("16") } }
+                "16" -> { path { emit("17") } }
+                "17" -> { path { emit("18") } }
+                "18" -> { path { emit("19") } }
+                "19" -> { path { emit("20") } }
+                "20" -> { path { emit("21") } }
+                "21" -> { path { emit("22") } }
+                "22" -> { path { emit("23") } }
+                "23" -> { path { emit("24") } }
+                "24" -> { path { emit("25") } }
+                "25" -> { path { emit("26") } }
+                "26" -> { path { emit("27") } }
+                "27" -> { path { emit("28") } }
+                "28" -> { path { emit("29") } }
+                "29" -> { path { emit("30") } }
+                _ -> { path { emit("30+") } }
+            }
+        }
+    }
+
+    mapping add1_cap10(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping add2_cap10(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("2") } }
+                "1" -> { path { emit("3") } }
+                "2" -> { path { emit("4") } }
+                "3" -> { path { emit("5") } }
+                "4" -> { path { emit("6") } }
+                "5" -> { path { emit("7") } }
+                "6" -> { path { emit("8") } }
+                "7" -> { path { emit("9") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping sub1_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("9") } }
+                "9" -> { path { emit("8") } }
+                "8" -> { path { emit("7") } }
+                "7" -> { path { emit("6") } }
+                "6" -> { path { emit("5") } }
+                "5" -> { path { emit("4") } }
+                "4" -> { path { emit("3") } }
+                "3" -> { path { emit("2") } }
+                "2" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping sub2_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("8") } }
+                "9" -> { path { emit("7") } }
+                "8" -> { path { emit("6") } }
+                "7" -> { path { emit("5") } }
+                "6" -> { path { emit("4") } }
+                "5" -> { path { emit("3") } }
+                "4" -> { path { emit("2") } }
+                "3" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping sub3_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("7") } }
+                "9" -> { path { emit("6") } }
+                "8" -> { path { emit("5") } }
+                "7" -> { path { emit("4") } }
+                "6" -> { path { emit("3") } }
+                "5" -> { path { emit("2") } }
+                "4" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping add1_cap6(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                _ -> { path { emit("6") } }
+            }
+        }
+    }
+
+    mapping add2_cap6(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("2") } }
+                "1" -> { path { emit("3") } }
+                "2" -> { path { emit("4") } }
+                "3" -> { path { emit("5") } }
+                _ -> { path { emit("6") } }
+            }
+        }
+    }
+
+    mapping gt_0(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_1(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_2(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_3(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_4(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_5(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_6(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                "6" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_7(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                "6" -> { path { emit("no") } }
+                "7" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_small(a: String, b: String) -> String {
+        path {
+            match(b) {
+                "0" -> { path { gt_0(a) } }
+                "1" -> { path { gt_1(a) } }
+                "2" -> { path { gt_2(a) } }
+                "3" -> { path { gt_3(a) } }
+                "4" -> { path { gt_4(a) } }
+                "5" -> { path { gt_5(a) } }
+                "6" -> { path { gt_6(a) } }
+                "7" -> { path { gt_7(a) } }
+                _ -> { path { emit("no") } }
+            }
+        }
+    }
+
+    // --- Pure Ecological Rule Functions ---
+
+    // Density-dependent food update from `count_of(Organism)` (unbounded `_` for >= 11).
+    mapping next_food(cur: String, pop: Number) -> String {
+        path {
+            match(pop) {
+                "0" -> { path { add2_cap10(cur) } }
+                "1" -> { path { add2_cap10(cur) } }
+                "2" -> { path { add2_cap10(cur) } }
+                "3" -> { path { add2_cap10(cur) } }
+                "4" -> { path { sub1_floor0(cur) } }
+                "5" -> { path { sub1_floor0(cur) } }
+                "6" -> { path { sub1_floor0(cur) } }
+                "7" -> { path { sub2_floor0(cur) } }
+                "8" -> { path { sub2_floor0(cur) } }
+                "9" -> { path { sub2_floor0(cur) } }
+                "10" -> { path { sub2_floor0(cur) } }
+                _ -> { path { sub3_floor0(cur) } }
+            }
+        }
+    }
+
+    // Density-dependent water quality update from `count_of(Organism)` (unbounded `_` for >= 11).
+    mapping next_water(cur: String, pop: Number) -> String {
+        path {
+            match(pop) {
+                "0" -> { path { add2_cap10(cur) } }
+                "1" -> { path { add2_cap10(cur) } }
+                "2" -> { path { add2_cap10(cur) } }
+                "3" -> { path { add1_cap10(cur) } }
+                "4" -> { path { add1_cap10(cur) } }
+                "5" -> { path { sub1_floor0(cur) } }
+                "6" -> { path { sub1_floor0(cur) } }
+                "7" -> { path { sub2_floor0(cur) } }
+                "8" -> { path { sub2_floor0(cur) } }
+                "9" -> { path { sub2_floor0(cur) } }
+                "10" -> { path { sub2_floor0(cur) } }
+                _ -> { path { sub3_floor0(cur) } }
+            }
+        }
+    }
+
+    // Classify a single environmental scalar (0..10) into a quality band.
+    mapping scalar_band(v: String) -> String {
+        path {
+            match(v) {
+                "10" -> { path { emit("rich") } }
+                "9" -> { path { emit("rich") } }
+                "8" -> { path { emit("rich") } }
+                "7" -> { path { emit("rich") } }
+                "6" -> { path { emit("rich") } }
+                "5" -> { path { emit("mild") } }
+                "4" -> { path { emit("mild") } }
+                "3" -> { path { emit("poor") } }
+                "2" -> { path { emit("poor") } }
+                _ -> { path { emit("harsh") } }
+            }
+        }
+    }
+
+    // Combine food band and water band by taking the more stressed (limiting) factor.
+    mapping min_env_band(fb: String, wb: String) -> String {
+        path {
+            match(fb) {
+                "harsh" -> { path { emit("harsh") } }
+                "poor" -> {
+                    path {
+                        match(wb) {
+                            "harsh" -> { path { emit("harsh") } }
+                            _ -> { path { emit("poor") } }
+                        }
+                    }
+                }
+                "mild" -> {
+                    path {
+                        match(wb) {
+                            "harsh" -> { path { emit("harsh") } }
+                            "poor" -> { path { emit("poor") } }
+                            _ -> { path { emit("mild") } }
+                        }
+                    }
+                }
+                _ -> { path { wb } }
+            }
+        }
+    }
+
+    mapping env_stress(f: String, w: String) -> String {
+        path {
+            min_env_band(scalar_band(f), scalar_band(w))
+        }
+    }
+
+    // Trait-specific maturation and senescence schedule (pure function of trait & age).
+    //   fast:   juvenile 0..1, mature 2..5, senescent >= 6
+    //   steady: juvenile 0..1, mature 2..7, senescent >= 8
+    //   hardy:  juvenile 0..2, mature 3..9, senescent >= 10
+    mapping stage_for_fast(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("mature") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping stage_for_steady(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("mature") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                "6" -> { path { emit("mature") } }
+                "7" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping stage_for_hardy(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("juvenile") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                "6" -> { path { emit("mature") } }
+                "7" -> { path { emit("mature") } }
+                "8" -> { path { emit("mature") } }
+                "9" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping calc_stage(tr: String, a: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { stage_for_fast(a) } }
+                "steady" -> { path { stage_for_steady(a) } }
+                _ -> { path { stage_for_hardy(a) } }
+            }
+        }
+    }
+
+    // Trait-specific daily energy response to the current environment stress band.
+    //   fast:   rich +2, mild +1, poor -2, harsh -> 0 (fragile under crowding)
+    //   steady: rich +2, mild +1, poor -1, harsh -2
+    //   hardy:  rich +1, mild +1, poor  0, harsh -1 (resilient under crowding)
+    mapping metabolize_fast(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add2_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { sub2_floor0(en) } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping metabolize_steady(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add2_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { sub1_floor0(en) } }
+                _ -> { path { sub2_floor0(en) } }
+            }
+        }
+    }
+
+    mapping metabolize_hardy(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add1_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { en } }
+                _ -> { path { sub1_floor0(en) } }
+            }
+        }
+    }
+
+    mapping calc_energy(tr: String, en: String, lvl: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { metabolize_fast(en, lvl) } }
+                "steady" -> { path { metabolize_steady(en, lvl) } }
+                _ -> { path { metabolize_hardy(en, lvl) } }
+            }
+        }
+    }
+
+    // Environmental habitability check for reproduction: water >= 4 and food >= 3.
+    mapping food_repro_ok(f: String) -> String {
+        path {
+            match(f) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping water_repro_ok(w: String) -> String {
+        path {
+            match(w) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping env_repro_ok(f: String, w: String) -> String {
+        properties {
+            fok: String = food_repro_ok(f)
+            wok: String = water_repro_ok(w)
+        }
+        path {
+            match(fok) {
+                "yes" -> { path { wok } }
+                _ -> { path { emit("no") } }
+            }
+        }
+    }
+
+    // Trait-specific energy readiness for reproduction: fast >= 4, steady/hardy >= 5.
+    mapping energy_ready(tr: String, en: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> {
+                    path {
+                        match(en) {
+                            "4" -> { path { emit("yes") } }
+                            "5" -> { path { emit("yes") } }
+                            "6" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+                _ -> {
+                    path {
+                        match(en) {
+                            "5" -> { path { emit("yes") } }
+                            "6" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Deterministic mutation cycle (0 -> 1 -> 2 -> 0):
+    //   phase "0" or "1": exact inheritance (child_trait = parent_trait)
+    //   phase "2":        deterministic mutation (fast -> steady -> hardy -> fast)
+    mapping mutate_trait(tr: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { emit("steady") } }
+                "steady" -> { path { emit("hardy") } }
+                _ -> { path { emit("fast") } }
+            }
+        }
+    }
+
+    mapping resolve_child_trait(tr: String, ph: String) -> String {
+        path {
+            match(ph) {
+                "2" -> { path { mutate_trait(tr) } }
+                _ -> { path { tr } }
+            }
+        }
+    }
+
+    mapping next_mut_phase(ph: String) -> String {
+        path {
+            match(ph) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    // --- Dynamic Species: Organism ---
+    // Each spawned individual owns its own heritable trait, age, growth stage, energy,
+    // and generation. No alive flag is stored: death immediately despawns the instance.
+
+    dynamic shape Organism {
+        properties {
+            trait: String = "fast"
+            age: String = "0"
+            energy: String = "3"
+            generation: String = "0"
+            stage: String = "juvenile"
+            invariant energy < 10
+            invariant age < 20
+        }
+
+        // Local daily growth & metabolism step driven by current environmental stress.
+        mapping daily_life(env_lvl: String) {
+            properties {
+                na: String = BioTank.inc_count(age)
+                ns: String = BioTank.calc_stage(trait, na)
+                ne: String = BioTank.calc_energy(trait, energy, env_lvl)
+            }
+            path {
+                age := na ->
+                stage := ns ->
+                energy := ne
+            }
+        }
+
+        // Local energy cost paid by a parent upon producing an offspring.
+        mapping spend_reproduction() {
+            properties {
+                ne: String = BioTank.sub2_floor0(energy)
+            }
+            path {
+                energy := ne
+            }
+        }
+
+        mapping get_trait() -> String { path { trait } }
+        mapping get_age() -> String { path { age } }
+        mapping get_energy() -> String { path { energy } }
+        mapping get_generation() -> String { path { generation } }
+        mapping get_stage() -> String { path { stage } }
+    }
+
+    // --- BioTank-owned Population & Ecosystem Lifecycle Mappings ---
+
+    mapping update_max_gen(g: String) {
+        properties {
+            is_gt: String = gt_small(g, max_gen)
+        }
+        path {
+            match(is_gt) {
+                "yes" -> { path { max_gen := g } }
+                _ -> { path { max_gen } }
+            }
+        }
+    }
+
+    mapping tally_individual(org: Ref<Organism>) {
+        properties {
+            tr: String = org.get_trait()
+            gn: String = org.get_generation()
+        }
+        path {
+            match(tr) {
+                "fast" -> { path { count_fast := inc_count(count_fast) } }
+                "steady" -> { path { count_steady := inc_count(count_steady) } }
+                _ -> { path { count_hardy := inc_count(count_hardy) } }
+            } ->
+            update_max_gen(gn)
+        }
+    }
+
+    mapping refresh_census() {
+        path {
+            count_fast := "0" ->
+            count_steady := "0" ->
+            count_hardy := "0" ->
+            max_gen := "0" ->
+            for_each(instances_of(Organism), tally_individual)
+        }
+    }
+
+    // Seed two young founders of trait "fast" (Generation 0). No fixed slots are used.
+    mapping seed_founders() {
+        path {
+            day_births := "0" ->
+            day_sen_deaths := "0" ->
+            day_env_deaths := "0" ->
+            spawn(Organism, trait = "fast", age = "1", energy = "3", generation = "0", stage = "juvenile") ->
+            spawn(Organism, trait = "fast", age = "1", energy = "3", generation = "0", stage = "juvenile") ->
+            refresh_census()
+        }
+    }
+
+    mapping advance_clock() {
+        properties {
+            nd: String = inc_count(day)
+        }
+        path {
+            day := nd ->
+            day_births := "0" ->
+            day_sen_deaths := "0" ->
+            day_env_deaths := "0"
+        }
+    }
+
+    // Negative feedback: environment responds strictly to current live `count_of(Organism)`.
+    mapping update_environment() {
+        properties {
+            nf: String = next_food(food, count_of(Organism))
+            nw: String = next_water(water, count_of(Organism))
+        }
+        path {
+            food := nf ->
+            water := nw
+        }
+    }
+
+    mapping step_individuals() {
+        properties {
+            lvl: String = env_stress(food, water)
+        }
+        path {
+            for_each(instances_of(Organism), daily_life, lvl)
+        }
+    }
+
+    // Dual mortality rule: despawn immediately upon senescence (lifespan) or zero energy (environment).
+    mapping cull_if_dead(org: Ref<Organism>) {
+        properties {
+            st: String = org.get_stage()
+            en: String = org.get_energy()
+        }
+        path {
+            match(st) {
+                "senescent" -> {
+                    path {
+                        despawn(org) ->
+                        day_sen_deaths := inc_count(day_sen_deaths)
+                    }
+                }
+                _ -> {
+                    path {
+                        match(en) {
+                            "0" -> {
+                                path {
+                                    despawn(org) ->
+                                    day_env_deaths := inc_count(day_env_deaths)
+                                }
+                            }
+                            _ -> { path { end } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping cull_dead() {
+        path {
+            for_each(instances_of(Organism), cull_if_dead)
+        }
+    }
+
+    // Reproduction rule: mature individuals with sufficient energy in a habitable tank spawn an
+    // offspring inheriting (or deterministically mutating) the parent's trait via `spawn` initial args.
+    mapping try_reproduce(org: Ref<Organism>) {
+        properties {
+            st: String = org.get_stage()
+            tr: String = org.get_trait()
+            en: String = org.get_energy()
+            gn: String = org.get_generation()
+            ready: String = energy_ready(tr, en)
+            child_tr: String = resolve_child_trait(tr, mut_phase)
+            child_gn: String = inc_count(gn)
+            next_ph: String = next_mut_phase(mut_phase)
+        }
+        path {
+            match(st) {
+                "mature" -> {
+                    path {
+                        match(ready) {
+                            "yes" -> {
+                                path {
+                                    org.spend_reproduction() ->
+                                    mut_phase := next_ph ->
+                                    spawn(Organism, trait = child_tr, age = "0", energy = "3", generation = child_gn, stage = "juvenile") ->
+                                    day_births := inc_count(day_births)
+                                }
+                            }
+                            _ -> { path { end } }
+                        }
+                    }
+                }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping breed_mature() {
+        properties {
+            ok: String = env_repro_ok(food, water)
+        }
+        path {
+            match(ok) {
+                "yes" -> { path { for_each(instances_of(Organism), try_reproduce) } }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    // Single autonomous daily tick composed purely from the local rules above.
+    mapping step_day() {
+        path {
+            advance_clock() ->
+            update_environment() ->
+            step_individuals() ->
+            cull_dead() ->
+            breed_mature() ->
+            refresh_census()
+        }
+    }
+
+    // --- Boundary-only pure observation accessors ---
+
+    boundary mapping population_count() -> Number {
+        path { count_of(Organism) }
+    }
+
+    boundary mapping live_snapshot() -> List<Ref<Organism>> {
+        path { instances_of(Organism) }
+    }
+
+    boundary mapping census_view() -> LexedToken {
+        path {
+            token(
+                "Census",
+                pair(
+                    token("Day", day),
+                    pair(
+                        token("Env", pair(token("Food", food), token("Water", water))),
+                        pair(
+                            token("Pop", count_of(Organism)),
+                            pair(
+                                token("Traits", pair(token("fast", count_fast), pair(token("steady", count_steady), token("hardy", count_hardy)))),
+                                pair(
+                                    token("MaxGen", max_gen),
+                                    token("Flow", pair(token("Births", day_births), pair(token("SenDeaths", day_sen_deaths), token("EnvDeaths", day_env_deaths))))
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    // --- Boundary Shape: Keeper (Pure Observation Point + Input Point) ---
+
+    boundary shape Keeper {
+        properties {
+            role: String = "Keeper"
+        }
+
+        input command
+
+        observe mapping observe() -> LexedToken {
+            properties {
+                view: LexedToken = BioTank.census_view()
+            }
+            path {
+                token(role, view)
+            }
+        }
+
+        observe mapping observe_count() -> Number {
+            path { BioTank.population_count() }
+        }
+
+        observe mapping observe_live() -> List<Ref<BioTank.Organism>> {
+            path { BioTank.live_snapshot() }
+        }
+
+        mapping seed() {
+            path {
+                command ->
+                BioTank.seed_founders()
+            }
+        }
+
+        mapping advance_day() {
+            path {
+                command ->
+                BioTank.step_day()
+            }
+        }
+    }
+}

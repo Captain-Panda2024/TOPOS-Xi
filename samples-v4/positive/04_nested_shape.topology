@@ -1,0 +1,38 @@
+// v4 sample 04: nested shapes
+// Rule shown: axiom 2 (recursive containment) and axiom 6 (qualified
+// names). A shape may contain another shape, and the qualified name
+// extends through every level: World.Dungeon.Room.look. A partial name
+// such as "Room.look" is not accepted from outside Room's container;
+// the full name is required (see samples-v4/negative for the failures).
+
+space World {
+    shape Dungeon {
+        properties {
+            depth: Number = 3
+        }
+
+        shape Room {
+            properties {
+                torch: String = "lit"
+            }
+
+            mapping look() {
+                path {
+                    token("torch", torch)
+                }
+            }
+        }
+
+        mapping enter() {
+            path {
+                World.Dungeon.Room.look()
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            World.Dungeon.enter
+        }
+    }
+}

@@ -1,0 +1,23 @@
+// v4 sample 01: space / properties / mapping / path basics
+// Rule shown: grammar-spec v4.0 section 2.1 (a program is a sequence of
+// space definitions), 2.3 (properties), 2.4 (mapping and path composition).
+// A mapping may read its own container's properties by local name.
+
+space Counter {
+    properties {
+        start: Number = 1
+        label: String = "count"
+    }
+
+    mapping describe() {
+        path {
+            token(label, start)
+        }
+    }
+
+    mapping main() {
+        path {
+            describe
+        }
+    }
+}

@@ -27,6 +27,7 @@ class Lexer:
     KEYWORDS = {
         'space', 'shape', 'mapping', 'path', 'properties',
         'quantum', 'topology', 'transform', 'verify', 'invariant',
+        'unknown',
         'Boolean', 'Number', 'String', 'match'
     }
 
@@ -34,8 +35,8 @@ class Lexer:
         ('NUMBER',   r'\d+(\.\d*)?'),
         ('COMMENT',  r'//.*'),
         ('IDENTIFIER', r'[A-Za-z_][A-Za-z0-9_]*'),
-        ('OPERATOR', r'->|[=<>+\-*/]'),
-        ('DELIMITER', r'[\{\}\(\)\[\],;:]'),
+        ('OPERATOR', r'->|:=|[=<>+\-*/]'),
+        ('DELIMITER', r'[\{\}\(\)\[\],;:\.]'),
         ('STRING',   r'"[^"]*"'),
         ('SKIP',     r'[ \t]+'),
         ('NEWLINE',  r'\n'),

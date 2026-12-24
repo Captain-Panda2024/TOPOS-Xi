@@ -1,0 +1,21 @@
+// NEGATIVE SAMPLE -- expected result: REJECTED at the semantic stage.
+// Rule violated: detail decision 3 (grammar-spec v4.0 section 4.2).
+// Properties may be read or written only by mappings of the container
+// that owns them; from outside, access is only through a mapping call.
+// Writing the qualified name "Vault.gold" does not help: a direct
+// reference to another container's property is a static error even in
+// fully qualified form.
+
+space Vault {
+    properties {
+        gold: Number = 7
+    }
+}
+
+space Thief {
+    mapping main() {
+        path {
+            token("gold", Vault.gold)
+        }
+    }
+}

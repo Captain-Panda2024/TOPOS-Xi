@@ -1,0 +1,23 @@
+// NEGATIVE SAMPLE -- expected result: REJECTED at the semantic stage.
+// Rule violated: detail decision 4 (grammar-spec v4.0 section 4.3).
+// Inside one container, a property name, a parameter name, and a
+// mapping name must never collide. Here the property "value" and the
+// mapping "value" share one name inside space Clash.
+
+space Clash {
+    properties {
+        value: Number = 1
+    }
+
+    mapping value() {
+        path {
+            end
+        }
+    }
+
+    mapping main() {
+        path {
+            end
+        }
+    }
+}

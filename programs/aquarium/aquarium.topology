@@ -1,0 +1,530 @@
+// TOPOS-Xi Real Program #2: Tropical Fish Aquarium (v4)
+// Models observation point, input point, and avatar using existing v4 syntax:
+//   - Avatar (shape Keeper) inside space Aquarium
+//   - Input point (unknown decision) declared inside shape Keeper
+//   - Observation point (Aquarium.Keeper.observe) returning a read-only view
+//   - Interventions (feed / change_water / do_nothing) chosen externally (<= 1/day)
+//
+// WorldState layout (nested Pair flowing along path):
+//   WorldState  = pair(EnvState, FishesState)
+//   EnvState    = pair(day, pair(water_quality, plant_growth))
+//   FishesState = pair(fish1, pair(fish2, fish3))
+//   FishState   = pair(hunger, alive_status)
+
+space Aquarium {
+    properties {
+        initial_day: String = "0"
+        initial_water: String = "10"
+        water_min: Number = 3
+        invariant initial_water > 2
+        invariant water_min > 0
+    }
+
+    // --- Pure discrete transition helpers owned by Aquarium ---
+
+    mapping emit(v: String) {
+        path {
+            v
+        }
+    }
+
+    mapping inc_day(d: String) {
+        path {
+            match(d) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                "9" -> { path { emit("10") } }
+                "10" -> { path { emit("11") } }
+                "11" -> { path { emit("12") } }
+                "12" -> { path { emit("13") } }
+                "13" -> { path { emit("14") } }
+                "14" -> { path { emit("15") } }
+                "15" -> { path { emit("16") } }
+                "16" -> { path { emit("17") } }
+                "17" -> { path { emit("18") } }
+                "18" -> { path { emit("19") } }
+                "19" -> { path { emit("20") } }
+                _ -> { path { emit("20") } }
+            }
+        }
+    }
+
+    mapping inc_to_10(n: String) {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                "9" -> { path { emit("10") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping dec_by_2(n: String) {
+        path {
+            match(n) {
+                "10" -> { path { emit("8") } }
+                "9" -> { path { emit("7") } }
+                "8" -> { path { emit("6") } }
+                "7" -> { path { emit("5") } }
+                "6" -> { path { emit("4") } }
+                "5" -> { path { emit("3") } }
+                "4" -> { path { emit("2") } }
+                "3" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping dec_by_4(n: String) {
+        path {
+            match(n) {
+                "10" -> { path { emit("6") } }
+                "9" -> { path { emit("5") } }
+                "8" -> { path { emit("4") } }
+                "7" -> { path { emit("3") } }
+                "6" -> { path { emit("2") } }
+                "5" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping inc_by_4(n: String) {
+        path {
+            match(n) {
+                "0" -> { path { emit("4") } }
+                "1" -> { path { emit("5") } }
+                "2" -> { path { emit("6") } }
+                "3" -> { path { emit("7") } }
+                "4" -> { path { emit("8") } }
+                "5" -> { path { emit("9") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping apply_plant_bonus(wq: String, bonus: String) {
+        path {
+            match(bonus) {
+                "1" -> { path { inc_to_10(wq) } }
+                _ -> { path { wq } }
+            }
+        }
+    }
+
+    mapping refresh_water(wq: String) {
+        path {
+            inc_by_4(wq)
+        }
+    }
+
+    mapping water_survivable(wq: String) {
+        path {
+            match(wq) {
+                "0" -> { path { emit("dead") } }
+                "1" -> { path { emit("dead") } }
+                "2" -> { path { emit("dead") } }
+                _ -> { path { emit("alive") } }
+            }
+        }
+    }
+
+    mapping hunger_survivable(h: String) {
+        path {
+            match(h) {
+                "10" -> { path { emit("dead") } }
+                _ -> { path { emit("alive") } }
+            }
+        }
+    }
+
+    mapping combine_alive(w_ok: String, h_ok: String) {
+        path {
+            match(w_ok) {
+                "dead" -> { path { emit("dead") } }
+                _ -> { path { h_ok } }
+            }
+        }
+    }
+
+    // Runtime invariant check on water quality (water_min = 3, so wq > 2 required)
+    mapping verify_water_quality(wq: String) {
+        properties {
+            invariant wq > 2
+        }
+        path {
+            wq
+        }
+    }
+
+    // --- Shape Kind 1: Tropical Fish (3 individuals) ---
+
+    shape Fish1 {
+        properties {
+            species: String = "NeonTetra"
+            initial_hunger: String = "1"
+            initial_alive: String = "alive"
+            water_min: Number = 3
+            max_hunger: Number = 10
+            invariant initial_hunger < 10
+            invariant water_min > 0
+        }
+
+        mapping init_state() {
+            path {
+                pair(initial_hunger, initial_alive)
+            }
+        }
+
+        mapping tick(state: String * String, wq: String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.inc_to_10(h)
+                w_ok: String = Aquarium.water_survivable(wq)
+                h_ok: String = Aquarium.hunger_survivable(nh)
+                na: String = Aquarium.combine_alive(w_ok, h_ok)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, na) } }
+                }
+            }
+        }
+
+        mapping eat(state: String * String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.dec_by_4(h)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, alive) } }
+                }
+            }
+        }
+
+        mapping status(state: String * String) {
+            properties {
+                view: String = token(species, state)
+            }
+            path {
+                view
+            }
+        }
+    }
+
+    shape Fish2 {
+        properties {
+            species: String = "Guppy"
+            initial_hunger: String = "2"
+            initial_alive: String = "alive"
+            water_min: Number = 3
+            max_hunger: Number = 10
+            invariant initial_hunger < 10
+            invariant water_min > 0
+        }
+
+        mapping init_state() {
+            path {
+                pair(initial_hunger, initial_alive)
+            }
+        }
+
+        mapping tick(state: String * String, wq: String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.inc_to_10(h)
+                w_ok: String = Aquarium.water_survivable(wq)
+                h_ok: String = Aquarium.hunger_survivable(nh)
+                na: String = Aquarium.combine_alive(w_ok, h_ok)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, na) } }
+                }
+            }
+        }
+
+        mapping eat(state: String * String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.dec_by_4(h)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, alive) } }
+                }
+            }
+        }
+
+        mapping status(state: String * String) {
+            properties {
+                view: String = token(species, state)
+            }
+            path {
+                view
+            }
+        }
+    }
+
+    shape Fish3 {
+        properties {
+            species: String = "Platy"
+            initial_hunger: String = "1"
+            initial_alive: String = "alive"
+            water_min: Number = 3
+            max_hunger: Number = 10
+            invariant initial_hunger < 10
+            invariant water_min > 0
+        }
+
+        mapping init_state() {
+            path {
+                pair(initial_hunger, initial_alive)
+            }
+        }
+
+        mapping tick(state: String * String, wq: String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.inc_to_10(h)
+                w_ok: String = Aquarium.water_survivable(wq)
+                h_ok: String = Aquarium.hunger_survivable(nh)
+                na: String = Aquarium.combine_alive(w_ok, h_ok)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, na) } }
+                }
+            }
+        }
+
+        mapping eat(state: String * String) {
+            properties {
+                h: String = fst(state)
+                alive: String = snd(state)
+                nh: String = Aquarium.dec_by_4(h)
+            }
+            path {
+                match(alive) {
+                    "dead" -> { path { pair(h, alive) } }
+                    _ -> { path { pair(nh, alive) } }
+                }
+            }
+        }
+
+        mapping status(state: String * String) {
+            properties {
+                view: String = token(species, state)
+            }
+            path {
+                view
+            }
+        }
+    }
+
+    // --- Shape Kind 2: Aquatic Plant ---
+
+    shape Plant {
+        properties {
+            species: String = "Anubias"
+            initial_growth: String = "1"
+            purify_threshold: Number = 4
+            invariant initial_growth > 0
+            invariant purify_threshold > 0
+        }
+
+        mapping emit(v: String) {
+            path {
+                v
+            }
+        }
+
+        mapping init_state() {
+            path {
+                initial_growth
+            }
+        }
+
+        mapping grow(g: String) {
+            path {
+                Aquarium.inc_to_10(g)
+            }
+        }
+
+        mapping purify_bonus(g: String) {
+            path {
+                match(g) {
+                    "0" -> { path { emit("0") } }
+                    "1" -> { path { emit("0") } }
+                    "2" -> { path { emit("0") } }
+                    "3" -> { path { emit("0") } }
+                    _ -> { path { emit("1") } }
+                }
+            }
+        }
+
+        mapping status(g: String) {
+            path {
+                token(species, g)
+            }
+        }
+    }
+
+    // --- Shape Kind 3: Keeper (Avatar = Observation Point + Input Point) ---
+
+    shape Keeper {
+        properties {
+            role: String = "Keeper"
+        }
+
+        // Input point modeled as a declared unknown (Axiom 8):
+        // The source of daily judgment lives outside the world (the player/driver).
+        unknown decision
+
+        // Observation point: returns a view of the world via owners' read mappings.
+        // Does not modify any state.
+        mapping observe(world: (String * (String * String)) * ((String * String) * ((String * String) * (String * String)))) {
+            properties {
+                env: String * (String * String) = fst(world)
+                fishes: (String * String) * ((String * String) * (String * String)) = snd(world)
+                env_v: String * (String * String) = Aquarium.env_view(env)
+                f1_v: String = Aquarium.Fish1.status(fst(fishes))
+                f2_v: String = Aquarium.Fish2.status(fst(snd(fishes)))
+                f3_v: String = Aquarium.Fish3.status(snd(snd(fishes)))
+                view: String = token(role, pair(env_v, pair(f1_v, pair(f2_v, f3_v))))
+            }
+            path {
+                view
+            }
+        }
+
+        // Intervention 1: Feed all fish (delegates state updates to each Fish shape)
+        mapping feed(world: (String * (String * String)) * ((String * String) * ((String * String) * (String * String)))) {
+            properties {
+                env: String * (String * String) = fst(world)
+                fishes: (String * String) * ((String * String) * (String * String)) = snd(world)
+                f1_n: String * String = Aquarium.Fish1.eat(fst(fishes))
+                f2_n: String * String = Aquarium.Fish2.eat(fst(snd(fishes)))
+                f3_n: String * String = Aquarium.Fish3.eat(snd(snd(fishes)))
+            }
+            path {
+                decision -> pair(env, pair(f1_n, pair(f2_n, f3_n)))
+            }
+        }
+
+        // Intervention 2: Change aquarium water (delegates water refresh to Aquarium)
+        mapping change_water(world: (String * (String * String)) * ((String * String) * ((String * String) * (String * String)))) {
+            properties {
+                env: String * (String * String) = fst(world)
+                fishes: (String * String) * ((String * String) * (String * String)) = snd(world)
+                day: String = fst(env)
+                wq: String = fst(snd(env))
+                pg: String = snd(snd(env))
+                new_wq: String = Aquarium.refresh_water(wq)
+            }
+            path {
+                decision -> pair(pair(day, pair(new_wq, pg)), fishes)
+            }
+        }
+
+        // Intervention 3: Do nothing (passes world state through unchanged)
+        mapping do_nothing(world: (String * (String * String)) * ((String * String) * ((String * String) * (String * String)))) {
+            path {
+                world -> decision
+            }
+        }
+    }
+
+    // --- World Initialization, Observation Helper, and Daily Tick ---
+
+    mapping env_view(env: String * (String * String)) {
+        properties {
+            day: String = fst(env)
+            wq: String = fst(snd(env))
+            pg: String = snd(snd(env))
+            p_v: String = Aquarium.Plant.status(pg)
+        }
+        path {
+            pair(token("Day", day), pair(token("Water", wq), p_v))
+        }
+    }
+
+    mapping init_world() {
+        properties {
+            pg: String = Aquarium.Plant.init_state()
+            f1: String * String = Aquarium.Fish1.init_state()
+            f2: String * String = Aquarium.Fish2.init_state()
+            f3: String * String = Aquarium.Fish3.init_state()
+        }
+        path {
+            pair(pair(initial_day, pair(initial_water, pg)), pair(f1, pair(f2, f3)))
+        }
+    }
+
+    mapping tick_day(world: (String * (String * String)) * ((String * String) * ((String * String) * (String * String)))) {
+        properties {
+            env: String * (String * String) = fst(world)
+            fishes: (String * String) * ((String * String) * (String * String)) = snd(world)
+            day: String = fst(env)
+            wq: String = fst(snd(env))
+            pg: String = snd(snd(env))
+            next_d: String = inc_day(day)
+            next_pg: String = Aquarium.Plant.grow(pg)
+            bonus: String = Aquarium.Plant.purify_bonus(next_pg)
+            raw_wq: String = dec_by_2(wq)
+            next_wq: String = apply_plant_bonus(raw_wq, bonus)
+            next_f1: String * String = Aquarium.Fish1.tick(fst(fishes), next_wq)
+            next_f2: String * String = Aquarium.Fish2.tick(fst(snd(fishes)), next_wq)
+            next_f3: String * String = Aquarium.Fish3.tick(snd(snd(fishes)), next_wq)
+        }
+        path {
+            pair(pair(next_d, pair(next_wq, next_pg)), pair(next_f1, pair(next_f2, next_f3)))
+        }
+    }
+
+    // Deterministic fixed-intervention run for CLI `run` and Python/C parity verification:
+    // Day 0 init -> observe -> Day 1 (do_nothing) -> Day 2 (do_nothing) ->
+    // Day 3 (do_nothing) -> Day 4 (change_water) -> Day 5 (feed) -> observe & verify water.
+    mapping main() {
+        properties {
+            w0: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = init_world()
+            obs0: String = Aquarium.Keeper.observe(w0)
+            w1: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = tick_day(Aquarium.Keeper.do_nothing(w0))
+            w2: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = tick_day(Aquarium.Keeper.do_nothing(w1))
+            w3: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = tick_day(Aquarium.Keeper.do_nothing(w2))
+            w4: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = tick_day(Aquarium.Keeper.change_water(w3))
+            w5: (String * (String * String)) * ((String * String) * ((String * String) * (String * String))) = tick_day(Aquarium.Keeper.feed(w4))
+            wq5: String = verify_water_quality(fst(snd(fst(w5))))
+            obs5: String = Aquarium.Keeper.observe(w5)
+        }
+        path {
+            obs5
+        }
+    }
+}

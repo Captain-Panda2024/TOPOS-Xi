@@ -1,0 +1,58 @@
+// v4 sample 07: a small real program -- berth (dock) control
+// Same kind of program as programs/token_block (single-resource control
+// by typed path composition), in a different domain. One berth and one
+// mooring pass: a ship may dock only while the berth is vacant and the
+// pass is presented, and undocking returns both. The endpoint types of
+// dock / undock make any other order a static type error, and the
+// invariants pin each state's ship/pass count.
+//
+// Rules shown: axiom 4 (composition by endpoint matching), axiom 5
+// (properties hold state, only mappings change it), axiom 7 (declared
+// invariants on each state space).
+
+space VacantBerth {
+    properties {
+        ships: Number = 0
+        invariant ships = 0
+    }
+}
+
+space OccupiedBerth {
+    properties {
+        ships: Number = 1
+        invariant ships < 2
+    }
+}
+
+space MooringPass {
+    properties {
+        passes: Number = 1
+        invariant passes = 1
+    }
+}
+
+space DockControl {
+    mapping dock(): VacantBerth * MooringPass -> OccupiedBerth {
+        path {
+            init
+        }
+    }
+
+    mapping undock(): OccupiedBerth -> VacantBerth * MooringPass {
+        path {
+            init
+        }
+    }
+
+    mapping cycle(): VacantBerth * MooringPass -> VacantBerth * MooringPass {
+        path {
+            dock -> undock -> dock -> undock
+        }
+    }
+
+    mapping main() {
+        path {
+            cycle
+        }
+    }
+}

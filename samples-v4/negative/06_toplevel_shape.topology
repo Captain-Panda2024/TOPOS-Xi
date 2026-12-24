@@ -1,0 +1,15 @@
+// NEGATIVE SAMPLE -- expected result: REJECTED at the syntax stage.
+// Rule violated: grammar-spec v4.0 section 2.1. A program consists
+// only of space definitions; a shape may not stand at top level, it
+// must be placed inside a space (or inside another shape). The shape
+// below is written correctly in itself -- only its placement is wrong.
+// This is the placement rule behind FRAGMENT_AUDIT classification C;
+// the corrected form is samples-v4/positive/11_error_handler_v4.topology.
+
+shape Lone {
+    mapping f() {
+        path {
+            end
+        }
+    }
+}

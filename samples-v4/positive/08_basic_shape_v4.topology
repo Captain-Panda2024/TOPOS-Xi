@@ -1,0 +1,34 @@
+// v4 sample 08: BasicShape, rewritten for the v4 core
+// Source: docs/specs/language/core-language-spec.md section 2.1,
+// "shape BasicShape" inside "space CoreElements" (audit fragment #1;
+// the fragment passed as-is). This is the same intent written as a
+// complete, runnable v4 program: the extension-side types of the v3
+// text (Topology<Number>, Observable<Boolean>) are replaced by core
+// types (Number, Boolean), initial values are given, and a mapping is
+// added so the shape's contents are reachable through its interface.
+
+space CoreElements {
+    properties {
+        continuous: Boolean = true
+        labeled: Boolean = true
+    }
+
+    shape BasicShape {
+        properties {
+            dimension: Number = 2
+            measurable: Boolean = true
+        }
+
+        mapping describe() {
+            path {
+                token("dimension", dimension)
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            CoreElements.BasicShape.describe
+        }
+    }
+}

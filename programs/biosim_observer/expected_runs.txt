@@ -1,0 +1,47 @@
+=== Run 1: Normal Autonomous Biosim (22 days) ===
+Day  0 | act=(init)        | focus=summary  | pop= 0 | mem(steps= 0,prev=none,peak= 0,delta=init  ,streak= 2,env=rich ,T=0/0/0) | view=(omitted: calm summary view) | q=none
+Day  0 | act=seed          | focus=summary  | pop= 2 | mem(steps= 1,prev=none,peak= 2,delta=init  ,streak= 3,env=rich ,T=2/0/0) | view=(omitted: calm summary view) | q=none
+Day  1 | act=advance_day   | focus=summary  | pop= 4 | mem(steps= 2,prev=   2,peak= 4,delta=steady,streak= 4,env=rich ,T=4/0/0) | view=(omitted: calm summary view) | q=none
+Day  2 | act=advance_day   | focus=summary  | pop= 6 | mem(steps= 3,prev=   4,peak= 6,delta=steady,streak= 5,env=rich ,T=5/1/0) | view=(omitted: calm summary view) | q=none
+Day  3 | act=advance_day   | focus=detailed | pop=10 | mem(steps= 4,prev=   6,peak=10,delta=surge ,streak= 0,env=rich ,T=8/2/0) | view=food= 8 water= 9(rich ) traits=(F= 8,S= 2,H= 0) maxG=2 flow=+4/-0s,-0e | q=none
+Day  4 | act=advance_day   | focus=detailed | pop=16 | mem(steps= 5,prev=  10,peak=16,delta=surge ,streak= 0,env=rich ,T=11/5/0) | view=food= 6 water= 7(rich ) traits=(F=11,S= 5,H= 0) maxG=2 flow=+6/-0s,-0e | q=none
+Day  5 | act=advance_day   | focus=detailed | pop=14 | mem(steps= 6,prev=  16,peak=16,delta=steady,streak= 1,env=poor ,T=9/5/0) | view=food= 3 water= 4(poor ) traits=(F= 9,S= 5,H= 0) maxG=2 flow=+0/-2s,-0e | q=none
+Day  6 | act=advance_day   | focus=detailed | pop= 2 | mem(steps= 7,prev=  14,peak=16,delta=crash ,streak= 0,env=harsh,T=0/2/0) | view=food= 0 water= 1(harsh) traits=(F= 0,S= 2,H= 0) maxG=1 flow=+0/-0s,-12e | q=none
+Day  7 | act=advance_day   | focus=detailed | pop= 1 | mem(steps= 8,prev=   2,peak=16,delta=steady,streak= 1,env=poor ,T=0/1/0) | view=food= 2 water= 3(poor ) traits=(F= 0,S= 1,H= 0) maxG=1 flow=+0/-0s,-1e | q=none
+Day  8 | act=advance_day   | focus=summary  | pop= 1 | mem(steps= 9,prev=   1,peak=16,delta=steady,streak= 2,env=mild ,T=0/1/0) | view=(omitted: calm summary view) | q=none
+Day  9 | act=advance_day   | focus=summary  | pop= 1 | mem(steps=10,prev=   1,peak=16,delta=steady,streak= 3,env=rich ,T=0/1/0) | view=(omitted: calm summary view) | q=none
+Day 10 | act=advance_day   | focus=summary  | pop= 2 | mem(steps=11,prev=   1,peak=16,delta=steady,streak= 4,env=rich ,T=0/1/1) | view=(omitted: calm summary view) | q=none
+Day 11 | act=advance_day   | focus=summary  | pop= 1 | mem(steps=12,prev=   2,peak=16,delta=steady,streak= 5,env=rich ,T=0/0/1) | view=(omitted: calm summary view) | q=none
+Day 12 | act=advance_day   | focus=summary  | pop= 1 | mem(steps=13,prev=   1,peak=16,delta=steady,streak= 6,env=rich ,T=0/0/1) | view=(omitted: calm summary view) | q=none
+Day 13 | act=advance_day   | focus=summary  | pop= 2 | mem(steps=14,prev=   1,peak=16,delta=steady,streak= 7,env=rich ,T=0/0/2) | view=(omitted: calm summary view) | q=none
+Day 14 | act=advance_day   | focus=summary  | pop= 3 | mem(steps=15,prev=   2,peak=16,delta=steady,streak= 8,env=rich ,T=0/0/3) | view=(omitted: calm summary view) | q=none
+Day 15 | act=advance_day   | focus=summary  | pop= 3 | mem(steps=16,prev=   3,peak=16,delta=steady,streak= 9,env=rich ,T=0/0/3) | view=(omitted: calm summary view) | q=none
+Day 16 | act=advance_day   | focus=summary  | pop= 5 | mem(steps=17,prev=   3,peak=16,delta=steady,streak=10,env=rich ,T=1/0/4) | view=(omitted: calm summary view) | q=none
+Day 17 | act=advance_day   | focus=summary  | pop= 7 | mem(steps=18,prev=   5,peak=16,delta=steady,streak=11,env=rich ,T=2/0/5) | view=(omitted: calm summary view) | q=none
+Day 18 | act=advance_day   | focus=detailed | pop=10 | mem(steps=19,prev=   7,peak=16,delta=surge ,streak= 0,env=rich ,T=2/1/7) | view=food= 7 water= 7(rich ) traits=(F= 2,S= 1,H= 7) maxG=4 flow=+3/-0s,-0e | q=none
+Day 19 | act=advance_day   | focus=detailed | pop=14 | mem(steps=20,prev=  10,peak=16,delta=surge ,streak= 0,env=mild ,T=5/1/8) | view=food= 5 water= 5(mild ) traits=(F= 5,S= 1,H= 8) maxG=5 flow=+4/-0s,-0e | q=none
+Day 20 | act=advance_day   | focus=detailed | pop=13 | mem(steps=21,prev=  14,peak=16,delta=steady,streak= 1,env=poor ,T=5/1/7) | view=food= 2 water= 2(poor ) traits=(F= 5,S= 1,H= 7) maxG=5 flow=+0/-1s,-0e | q=none
+Day 21 | act=advance_day   | focus=detailed | pop= 8 | mem(steps=22,prev=  13,peak=16,delta=crash ,streak= 0,env=harsh,T=0/1/7) | view=food= 0 water= 0(harsh) traits=(F= 0,S= 1,H= 7) maxG=4 flow=+0/-0s,-5e | q=none
+Day 22 | act=advance_day   | focus=detailed | pop= 7 | mem(steps=23,prev=   8,peak=16,delta=steady,streak= 1,env=harsh,T=0/0/7) | view=food= 0 water= 0(harsh) traits=(F= 0,S= 0,H= 7) maxG=4 flow=+0/-0s,-1e | q=none
+Summary: steps_recorded=23, focus_transitions=[Day 0:summary, Day 3:detailed, Day 8:summary, Day 18:detailed], question_days=[], observe_pure=24/24, memory_pure=24/24, live_pop_match=24/24
+
+=== Run 2: Unexplained-Event Contrast (Day 4 silent_blight in rich env) ===
+Day  0 | act=(init)        | focus=summary  | pop= 0 | mem(steps= 0,prev=none,peak= 0,delta=init  ,streak= 2,env=rich ,T=0/0/0) | view=(omitted: calm summary view) | q=none
+Day  0 | act=seed          | focus=summary  | pop= 2 | mem(steps= 1,prev=none,peak= 2,delta=init  ,streak= 3,env=rich ,T=2/0/0) | view=(omitted: calm summary view) | q=none
+Day  1 | act=advance_day   | focus=summary  | pop= 4 | mem(steps= 2,prev=   2,peak= 4,delta=steady,streak= 4,env=rich ,T=4/0/0) | view=(omitted: calm summary view) | q=none
+Day  2 | act=advance_day   | focus=summary  | pop= 6 | mem(steps= 3,prev=   4,peak= 6,delta=steady,streak= 5,env=rich ,T=5/1/0) | view=(omitted: calm summary view) | q=none
+Day  3 | act=advance_day   | focus=detailed | pop=10 | mem(steps= 4,prev=   6,peak=10,delta=surge ,streak= 0,env=rich ,T=8/2/0) | view=food= 8 water= 9(rich ) traits=(F= 8,S= 2,H= 0) maxG=2 flow=+4/-0s,-0e | q=none
+Day  4 | act=silent_blight | focus=inquiry  | pop= 2 | mem(steps= 5,prev=  10,peak=10,delta=crash ,streak= 0,env=rich ,T=0/2/0) | view=food= 8 water= 9(rich ) traits=(F= 0,S= 2,H= 0) maxG=1 flow=+0/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day  5 | act=advance_day   | focus=inquiry  | pop= 3 | mem(steps= 6,prev=   2,peak=10,delta=steady,streak= 1,env=rich ,T=0/2/1) | view=food=10 water=10(rich ) traits=(F= 0,S= 2,H= 1) maxG=2 flow=+1/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day  6 | act=advance_day   | focus=inquiry  | pop= 5 | mem(steps= 7,prev=   3,peak=10,delta=steady,streak= 2,env=rich ,T=0/4/1) | view=food=10 water=10(rich ) traits=(F= 0,S= 4,H= 1) maxG=2 flow=+2/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day  7 | act=advance_day   | focus=inquiry  | pop= 7 | mem(steps= 8,prev=   5,peak=10,delta=steady,streak= 3,env=rich ,T=0/5/2) | view=food= 9 water= 9(rich ) traits=(F= 0,S= 5,H= 2) maxG=2 flow=+2/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day  8 | act=advance_day   | focus=inquiry  | pop=12 | mem(steps= 9,prev=   7,peak=12,delta=surge ,streak= 0,env=rich ,T=0/7/5) | view=food= 7 water= 7(rich ) traits=(F= 0,S= 7,H= 5) maxG=3 flow=+5/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day  9 | act=advance_day   | focus=inquiry  | pop=18 | mem(steps=10,prev=  12,peak=18,delta=surge ,streak= 0,env=mild ,T=1/11/6) | view=food= 4 water= 4(mild ) traits=(F= 1,S=11,H= 6) maxG=3 flow=+6/-0s,-0e | q=QUESTION(why_unexplained_drop@day4)
+Day 10 | act=advance_day   | focus=inquiry  | pop=17 | mem(steps=11,prev=  18,peak=18,delta=steady,streak= 1,env=harsh,T=0/11/6) | view=food= 1 water= 1(harsh) traits=(F= 0,S=11,H= 6) maxG=3 flow=+0/-0s,-1e | q=QUESTION(why_unexplained_drop@day4)
+Summary: steps_recorded=11, focus_transitions=[Day 0:summary, Day 3:detailed, Day 4:inquiry], question_days=[4, 5, 6, 7, 8, 9, 10], observe_pure=12/12, memory_pure=12/12, live_pop_match=12/12
+
+=== Controlled Probe: Identical BioTank World State, Different Observer History ===
+Fixed World State: Day=4, Pop=16, Food=6, Water=7, worlds_bit_identical=True
+  [surge_history  ] Actual Day 0..4 history (prev=10->16, delta=surge, streak=0) -> focus=detailed (shows_env=True, shows_traits=True, shows_question=False, pure=True)
+  [calm_history   ] Calm history on identical world (prev=16->16, delta=steady, streak=3) -> focus=summary  (shows_env=False, shows_traits=False, shows_question=False, pure=True)
+  [mystery_history] Unexplained-crash history on identical world (mystery=yes, day=4) -> focus=inquiry  (shows_env=True, shows_traits=True, shows_question=True, pure=True)

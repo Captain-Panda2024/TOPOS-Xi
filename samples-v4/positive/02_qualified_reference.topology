@@ -1,0 +1,25 @@
+// v4 sample 02: cross-container reference by qualified name
+// Rule shown: axioms.md axiom 6 and detail decision 2 (grammar-spec v4.0
+// section 4.1). A name outside its own container is valid only as a full
+// qualified name, written from the outermost space down, dot-joined.
+// Here FrontDesk.main calls Library.greet as "Library.greet".
+
+space Library {
+    mapping greet(name: String) {
+        path {
+            token("Hello", name)
+        }
+    }
+}
+
+space FrontDesk {
+    properties {
+        visitor: String = "Captain"
+    }
+
+    mapping main() {
+        path {
+            Library.greet(visitor)
+        }
+    }
+}

@@ -1,0 +1,29 @@
+=== BioTank Simulation Run (Species: BioTank.Organism, Boundary: BioTank.Keeper) ===
+Day  0 | act=(init)      | food= 9 water=10 | pop= 0 (F= 0, S= 0, H= 0) | maxG=0 | + 0 - 0(sen= 0,env= 0) | events=(none)
+Day  0 | act=seed        | food= 9 water=10 | pop= 2 (F= 2, S= 0, H= 0) | maxG=0 | + 0 - 0(sen= 0,env= 0) | events=+BioTank.Organism#1, +BioTank.Organism#2
+Day  1 | act=advance_day | food=10 water=10 | pop= 4 (F= 4, S= 0, H= 0) | maxG=1 | + 2 - 0(sen= 0,env= 0) | events=+BioTank.Organism#3, +BioTank.Organism#4
+Day  2 | act=advance_day | food= 9 water=10 | pop= 6 (F= 5, S= 1, H= 0) | maxG=1 | + 2 - 0(sen= 0,env= 0) | events=+BioTank.Organism#5, +BioTank.Organism#6
+Day  3 | act=advance_day | food= 8 water= 9 | pop=10 (F= 8, S= 2, H= 0) | maxG=2 | + 4 - 0(sen= 0,env= 0) | events=+BioTank.Organism#7, +BioTank.Organism#8, +BioTank.Organism#9, +BioTank.Organism#10
+Day  4 | act=advance_day | food= 6 water= 7 | pop=16 (F=11, S= 5, H= 0) | maxG=2 | + 6 - 0(sen= 0,env= 0) | events=+BioTank.Organism#11, +BioTank.Organism#12, +BioTank.Organism#13, +BioTank.Organism#14, +BioTank.Organism#15, +BioTank.Organism#16
+Day  5 | act=advance_day | food= 3 water= 4 | pop=14 (F= 9, S= 5, H= 0) | maxG=2 | + 0 - 2(sen= 2,env= 0) | events=-BioTank.Organism#1, -BioTank.Organism#2
+Day  6 | act=advance_day | food= 0 water= 1 | pop= 2 (F= 0, S= 2, H= 0) | maxG=1 | + 0 -12(sen= 0,env=12) | events=-BioTank.Organism#3, -BioTank.Organism#4, -BioTank.Organism#6, -BioTank.Organism#7, -BioTank.Organism#9, -BioTank.Organism#10, -BioTank.Organism#11, -BioTank.Organism#12, -BioTank.Organism#13, -BioTank.Organism#14, -BioTank.Organism#15, -BioTank.Organism#16
+Day  7 | act=advance_day | food= 2 water= 3 | pop= 1 (F= 0, S= 1, H= 0) | maxG=1 | + 0 - 1(sen= 0,env= 1) | events=-BioTank.Organism#5
+Day  8 | act=advance_day | food= 4 water= 5 | pop= 1 (F= 0, S= 1, H= 0) | maxG=1 | + 0 - 0(sen= 0,env= 0) | events=(none)
+Day  9 | act=advance_day | food= 6 water= 7 | pop= 1 (F= 0, S= 1, H= 0) | maxG=1 | + 0 - 0(sen= 0,env= 0) | events=(none)
+Day 10 | act=advance_day | food= 8 water= 9 | pop= 2 (F= 0, S= 1, H= 1) | maxG=2 | + 1 - 0(sen= 0,env= 0) | events=+BioTank.Organism#17
+Day 11 | act=advance_day | food=10 water=10 | pop= 1 (F= 0, S= 0, H= 1) | maxG=2 | + 0 - 1(sen= 1,env= 0) | events=-BioTank.Organism#8
+Day 12 | act=advance_day | food=10 water=10 | pop= 1 (F= 0, S= 0, H= 1) | maxG=2 | + 0 - 0(sen= 0,env= 0) | events=(none)
+Day 13 | act=advance_day | food=10 water=10 | pop= 2 (F= 0, S= 0, H= 2) | maxG=3 | + 1 - 0(sen= 0,env= 0) | events=+BioTank.Organism#18
+Day 14 | act=advance_day | food=10 water=10 | pop= 3 (F= 0, S= 0, H= 3) | maxG=3 | + 1 - 0(sen= 0,env= 0) | events=+BioTank.Organism#19
+Day 15 | act=advance_day | food=10 water=10 | pop= 3 (F= 0, S= 0, H= 3) | maxG=3 | + 0 - 0(sen= 0,env= 0) | events=(none)
+Day 16 | act=advance_day | food=10 water=10 | pop= 5 (F= 1, S= 0, H= 4) | maxG=4 | + 2 - 0(sen= 0,env= 0) | events=+BioTank.Organism#20, +BioTank.Organism#21
+Day 17 | act=advance_day | food= 9 water= 9 | pop= 7 (F= 2, S= 0, H= 5) | maxG=4 | + 2 - 0(sen= 0,env= 0) | events=+BioTank.Organism#22, +BioTank.Organism#23
+Day 18 | act=advance_day | food= 7 water= 7 | pop=10 (F= 2, S= 1, H= 7) | maxG=4 | + 3 - 0(sen= 0,env= 0) | events=+BioTank.Organism#24, +BioTank.Organism#25, +BioTank.Organism#26
+Day 19 | act=advance_day | food= 5 water= 5 | pop=14 (F= 5, S= 1, H= 8) | maxG=5 | + 4 - 0(sen= 0,env= 0) | events=+BioTank.Organism#27, +BioTank.Organism#28, +BioTank.Organism#29, +BioTank.Organism#30
+Day 20 | act=advance_day | food= 2 water= 2 | pop=13 (F= 5, S= 1, H= 7) | maxG=5 | + 0 - 1(sen= 1,env= 0) | events=-BioTank.Organism#17
+Day 21 | act=advance_day | food= 0 water= 0 | pop= 8 (F= 0, S= 1, H= 7) | maxG=4 | + 0 - 5(sen= 0,env= 5) | events=-BioTank.Organism#20, -BioTank.Organism#23, -BioTank.Organism#28, -BioTank.Organism#29, -BioTank.Organism#30
+Day 22 | act=advance_day | food= 0 water= 0 | pop= 7 (F= 0, S= 0, H= 7) | maxG=4 | + 0 - 1(sen= 0,env= 1) | events=-BioTank.Organism#26
+Summary: initial_seeded=2 (F=2, S=0, H=0), peak=16, min=1, final=7 (F=0, S=0, H=7), max_gen_reached=5
+Totals: spawns=30 (founders=2, births=28), despawns=23 (senescence=4, env=19), observe_pure=24/24, census_consistent=24/24
+AllSpawns: BioTank.Organism#1, BioTank.Organism#2, BioTank.Organism#3, BioTank.Organism#4, BioTank.Organism#5, BioTank.Organism#6, BioTank.Organism#7, BioTank.Organism#8, BioTank.Organism#9, BioTank.Organism#10, BioTank.Organism#11, BioTank.Organism#12, BioTank.Organism#13, BioTank.Organism#14, BioTank.Organism#15, BioTank.Organism#16, BioTank.Organism#17, BioTank.Organism#18, BioTank.Organism#19, BioTank.Organism#20, BioTank.Organism#21, BioTank.Organism#22, BioTank.Organism#23, BioTank.Organism#24, BioTank.Organism#25, BioTank.Organism#26, BioTank.Organism#27, BioTank.Organism#28, BioTank.Organism#29, BioTank.Organism#30
+AllDespawns: BioTank.Organism#1, BioTank.Organism#2, BioTank.Organism#3, BioTank.Organism#4, BioTank.Organism#6, BioTank.Organism#7, BioTank.Organism#9, BioTank.Organism#10, BioTank.Organism#11, BioTank.Organism#12, BioTank.Organism#13, BioTank.Organism#14, BioTank.Organism#15, BioTank.Organism#16, BioTank.Organism#5, BioTank.Organism#8, BioTank.Organism#17, BioTank.Organism#20, BioTank.Organism#23, BioTank.Organism#28, BioTank.Organism#29, BioTank.Organism#30, BioTank.Organism#26

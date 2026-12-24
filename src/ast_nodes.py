@@ -12,6 +12,36 @@ from dataclasses import dataclass, field, is_dataclass
 from typing import Any, List, Optional
 
 
+class LiteralStr(str):
+    """String/number literal token value, distinct from identifier/qualified_name str.
+
+    Subclasses str so existing equality, isinstance(..., str), JSON serialization,
+    and AST/IR node counts remain completely unchanged.
+    """
+
+
+class StringLitStr(LiteralStr):
+    """String literal token value (distinct from NumberLitStr for type checking)."""
+
+
+class NumberLitStr(LiteralStr):
+    """Numeric literal token value (distinct from StringLitStr for type checking)."""
+
+
+class IdentStr(str):
+    """Identifier/qualified_name token value carrying source position (line, column).
+
+    Subclasses str so existing equality, isinstance(..., str), JSON serialization,
+    and AST/IR node counts remain completely unchanged.
+    """
+
+    def __new__(cls, value: str, line: int = 0, column: int = 0):
+        obj = super().__new__(cls, value)
+        obj.line = line
+        obj.column = column
+        return obj
+
+
 @dataclass(kw_only=True)
 class ASTNode:
     line: int = 0
@@ -36,6 +66,7 @@ class PropertyDef(ASTNode):
     name: str
     type: TypeExpr
     default: Optional[Any] = None
+    qualified_name: str = ""
 
 
 @dataclass
@@ -52,12 +83,25 @@ class InvariantDecl(ASTNode):
 class Parameter(ASTNode):
     name: str
     type: TypeExpr
+    qualified_name: str = ""
+
+
+@dataclass
+class NamedArg(ASTNode):
+    name: str
+    value: Any  # str or MappingCall
 
 
 @dataclass
 class MappingCall(ASTNode):
     name: str
-    args: List[Any]  # str or MappingCall
+    args: List[Any]  # str, MappingCall, or NamedArg
+
+
+@dataclass
+class PropertyUpdate(ASTNode):
+    target: str
+    value: Any  # str or MappingCall
 
 
 @dataclass
@@ -87,14 +131,36 @@ class MappingDef(ASTNode):
     source: Optional[TypeExpr] = None
     target: Optional[TypeExpr] = None
     invariants: List[InvariantDecl] = field(default_factory=list)
+    qualified_name: str = ""
+    members: List['MappingDef'] = field(default_factory=list)
+    is_observation: bool = False
+    boundary_only: bool = False
+
+
+@dataclass
+class UnknownDecl(ASTNode):
+    name: str
+    qualified_name: str = ""
+
+
+@dataclass
+class ShapeDef(ASTNode):
+    name: str
+    properties: List[PropertyDef]
+    members: List[ASTNode]  # List[MappingDef | ShapeDef | UnknownDecl]
+    invariants: List[InvariantDecl] = field(default_factory=list)
+    qualified_name: str = ""
+    is_boundary: bool = False
+    is_dynamic: bool = False
 
 
 @dataclass
 class SpaceDef(ASTNode):
     name: str
     properties: List[PropertyDef]
-    members: List[ASTNode]
+    members: List[ASTNode]  # List[MappingDef | ShapeDef | UnknownDecl]
     invariants: List[InvariantDecl] = field(default_factory=list)
+    qualified_name: str = ""
 
 
 def ast_to_jsonable(node: Any) -> Any:
@@ -106,6 +172,12 @@ def ast_to_jsonable(node: Any) -> Any:
                 continue
             val = getattr(node, f.name)
             if f.name == "invariants" and not val:
+                continue
+            if f.name == "qualified_name" and not val:
+                continue
+            if f.name == "members" and isinstance(node, MappingDef) and not val:
+                continue
+            if f.name in ("is_boundary", "is_dynamic", "is_observation", "boundary_only") and not val:
                 continue
             out[f.name] = ast_to_jsonable(val)
         return out

@@ -1,0 +1,1636 @@
+// TOPOS-Xi Stage 5c Real Program: Growing Observer over Closed-Tank Biological Simulation
+// (`programs/biosim_observer/biosim_observer.topology`)
+//
+// Extends the Stage 5b `BioTank` ecosystem (original `programs/biosim/` untouched) by
+// replacing the fixed-view observer with a growing boundary observer (`boundary shape Keeper`)
+// demonstrating all three growth stages in a single world:
+//   1. Memory:     Accumulates daily summaries (population, trait distribution, environment,
+//                  peak population, delta classification, calm streak) in Keeper's own
+//                  private properties outside `observe mapping` (preserving observation purity).
+//   2. Adaptation: `Keeper.observe()` selects its focus (`summary` vs `detailed` vs `inquiry`)
+//                  strictly from Keeper's internal memory and closed rules — never from
+//                  external parameters or instructions.
+//   3. Question:   When Keeper's internal rules detect an unexplained event from recorded
+//                  history (a sharp population crash while the environment is `rich`/normal),
+//                  Keeper raises its declared unknown (`unknown why_unexplained_drop`) in the
+//                  observed view; the unknown remains visible in Axiom 8 unresolved lists.
+
+space BioTank {
+    properties {
+        day: String = "0"
+        food: String = "9"
+        water: String = "10"
+        mut_phase: String = "0"
+        count_fast: String = "0"
+        count_steady: String = "0"
+        count_hardy: String = "0"
+        max_gen: String = "0"
+        day_births: String = "0"
+        day_sen_deaths: String = "0"
+        day_env_deaths: String = "0"
+        invariant food < 11
+        invariant water < 11
+    }
+
+    // --- Pure discrete arithmetic & classification helpers (identical to biosim) ---
+
+    mapping emit(v: String) -> String {
+        path { v }
+    }
+
+    mapping inc_count(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                "9" -> { path { emit("10") } }
+                "10" -> { path { emit("11") } }
+                "11" -> { path { emit("12") } }
+                "12" -> { path { emit("13") } }
+                "13" -> { path { emit("14") } }
+                "14" -> { path { emit("15") } }
+                "15" -> { path { emit("16") } }
+                "16" -> { path { emit("17") } }
+                "17" -> { path { emit("18") } }
+                "18" -> { path { emit("19") } }
+                "19" -> { path { emit("20") } }
+                "20" -> { path { emit("21") } }
+                "21" -> { path { emit("22") } }
+                "22" -> { path { emit("23") } }
+                "23" -> { path { emit("24") } }
+                "24" -> { path { emit("25") } }
+                "25" -> { path { emit("26") } }
+                "26" -> { path { emit("27") } }
+                "27" -> { path { emit("28") } }
+                "28" -> { path { emit("29") } }
+                "29" -> { path { emit("30") } }
+                _ -> { path { emit("30+") } }
+            }
+        }
+    }
+
+    mapping num_to_count_str(n: Number) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("0") } }
+                "1" -> { path { emit("1") } }
+                "2" -> { path { emit("2") } }
+                "3" -> { path { emit("3") } }
+                "4" -> { path { emit("4") } }
+                "5" -> { path { emit("5") } }
+                "6" -> { path { emit("6") } }
+                "7" -> { path { emit("7") } }
+                "8" -> { path { emit("8") } }
+                "9" -> { path { emit("9") } }
+                "10" -> { path { emit("10") } }
+                "11" -> { path { emit("11") } }
+                "12" -> { path { emit("12") } }
+                "13" -> { path { emit("13") } }
+                "14" -> { path { emit("14") } }
+                "15" -> { path { emit("15") } }
+                "16" -> { path { emit("16") } }
+                "17" -> { path { emit("17") } }
+                "18" -> { path { emit("18") } }
+                "19" -> { path { emit("19") } }
+                "20" -> { path { emit("20") } }
+                "21" -> { path { emit("21") } }
+                "22" -> { path { emit("22") } }
+                "23" -> { path { emit("23") } }
+                "24" -> { path { emit("24") } }
+                "25" -> { path { emit("25") } }
+                "26" -> { path { emit("26") } }
+                "27" -> { path { emit("27") } }
+                "28" -> { path { emit("28") } }
+                "29" -> { path { emit("29") } }
+                "30" -> { path { emit("30") } }
+                _ -> { path { emit("30+") } }
+            }
+        }
+    }
+
+    mapping add1_cap10(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                "5" -> { path { emit("6") } }
+                "6" -> { path { emit("7") } }
+                "7" -> { path { emit("8") } }
+                "8" -> { path { emit("9") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping add2_cap10(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("2") } }
+                "1" -> { path { emit("3") } }
+                "2" -> { path { emit("4") } }
+                "3" -> { path { emit("5") } }
+                "4" -> { path { emit("6") } }
+                "5" -> { path { emit("7") } }
+                "6" -> { path { emit("8") } }
+                "7" -> { path { emit("9") } }
+                _ -> { path { emit("10") } }
+            }
+        }
+    }
+
+    mapping sub1_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("9") } }
+                "9" -> { path { emit("8") } }
+                "8" -> { path { emit("7") } }
+                "7" -> { path { emit("6") } }
+                "6" -> { path { emit("5") } }
+                "5" -> { path { emit("4") } }
+                "4" -> { path { emit("3") } }
+                "3" -> { path { emit("2") } }
+                "2" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping sub2_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("8") } }
+                "9" -> { path { emit("7") } }
+                "8" -> { path { emit("6") } }
+                "7" -> { path { emit("5") } }
+                "6" -> { path { emit("4") } }
+                "5" -> { path { emit("3") } }
+                "4" -> { path { emit("2") } }
+                "3" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping sub3_floor0(n: String) -> String {
+        path {
+            match(n) {
+                "10" -> { path { emit("7") } }
+                "9" -> { path { emit("6") } }
+                "8" -> { path { emit("5") } }
+                "7" -> { path { emit("4") } }
+                "6" -> { path { emit("3") } }
+                "5" -> { path { emit("2") } }
+                "4" -> { path { emit("1") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping add1_cap6(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                "2" -> { path { emit("3") } }
+                "3" -> { path { emit("4") } }
+                "4" -> { path { emit("5") } }
+                _ -> { path { emit("6") } }
+            }
+        }
+    }
+
+    mapping add2_cap6(n: String) -> String {
+        path {
+            match(n) {
+                "0" -> { path { emit("2") } }
+                "1" -> { path { emit("3") } }
+                "2" -> { path { emit("4") } }
+                "3" -> { path { emit("5") } }
+                _ -> { path { emit("6") } }
+            }
+        }
+    }
+
+    mapping gt_0(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_1(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_2(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_3(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_4(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_5(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_6(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                "6" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_7(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                "4" -> { path { emit("no") } }
+                "5" -> { path { emit("no") } }
+                "6" -> { path { emit("no") } }
+                "7" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping gt_small(a: String, b: String) -> String {
+        path {
+            match(b) {
+                "0" -> { path { gt_0(a) } }
+                "1" -> { path { gt_1(a) } }
+                "2" -> { path { gt_2(a) } }
+                "3" -> { path { gt_3(a) } }
+                "4" -> { path { gt_4(a) } }
+                "5" -> { path { gt_5(a) } }
+                "6" -> { path { gt_6(a) } }
+                "7" -> { path { gt_7(a) } }
+                _ -> { path { emit("no") } }
+            }
+        }
+    }
+
+    // --- Pure Ecological Rule Functions (identical to biosim) ---
+
+    mapping next_food(cur: String, pop: Number) -> String {
+        path {
+            match(pop) {
+                "0" -> { path { add2_cap10(cur) } }
+                "1" -> { path { add2_cap10(cur) } }
+                "2" -> { path { add2_cap10(cur) } }
+                "3" -> { path { add2_cap10(cur) } }
+                "4" -> { path { sub1_floor0(cur) } }
+                "5" -> { path { sub1_floor0(cur) } }
+                "6" -> { path { sub1_floor0(cur) } }
+                "7" -> { path { sub2_floor0(cur) } }
+                "8" -> { path { sub2_floor0(cur) } }
+                "9" -> { path { sub2_floor0(cur) } }
+                "10" -> { path { sub2_floor0(cur) } }
+                _ -> { path { sub3_floor0(cur) } }
+            }
+        }
+    }
+
+    mapping next_water(cur: String, pop: Number) -> String {
+        path {
+            match(pop) {
+                "0" -> { path { add2_cap10(cur) } }
+                "1" -> { path { add2_cap10(cur) } }
+                "2" -> { path { add2_cap10(cur) } }
+                "3" -> { path { add1_cap10(cur) } }
+                "4" -> { path { add1_cap10(cur) } }
+                "5" -> { path { sub1_floor0(cur) } }
+                "6" -> { path { sub1_floor0(cur) } }
+                "7" -> { path { sub2_floor0(cur) } }
+                "8" -> { path { sub2_floor0(cur) } }
+                "9" -> { path { sub2_floor0(cur) } }
+                "10" -> { path { sub2_floor0(cur) } }
+                _ -> { path { sub3_floor0(cur) } }
+            }
+        }
+    }
+
+    mapping scalar_band(v: String) -> String {
+        path {
+            match(v) {
+                "10" -> { path { emit("rich") } }
+                "9" -> { path { emit("rich") } }
+                "8" -> { path { emit("rich") } }
+                "7" -> { path { emit("rich") } }
+                "6" -> { path { emit("rich") } }
+                "5" -> { path { emit("mild") } }
+                "4" -> { path { emit("mild") } }
+                "3" -> { path { emit("poor") } }
+                "2" -> { path { emit("poor") } }
+                _ -> { path { emit("harsh") } }
+            }
+        }
+    }
+
+    mapping min_env_band(fb: String, wb: String) -> String {
+        path {
+            match(fb) {
+                "harsh" -> { path { emit("harsh") } }
+                "poor" -> {
+                    path {
+                        match(wb) {
+                            "harsh" -> { path { emit("harsh") } }
+                            _ -> { path { emit("poor") } }
+                        }
+                    }
+                }
+                "mild" -> {
+                    path {
+                        match(wb) {
+                            "harsh" -> { path { emit("harsh") } }
+                            "poor" -> { path { emit("poor") } }
+                            _ -> { path { emit("mild") } }
+                        }
+                    }
+                }
+                _ -> { path { wb } }
+            }
+        }
+    }
+
+    mapping env_stress(f: String, w: String) -> String {
+        path {
+            min_env_band(scalar_band(f), scalar_band(w))
+        }
+    }
+
+    mapping stage_for_fast(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("mature") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping stage_for_steady(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("mature") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                "6" -> { path { emit("mature") } }
+                "7" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping stage_for_hardy(a: String) -> String {
+        path {
+            match(a) {
+                "0" -> { path { emit("juvenile") } }
+                "1" -> { path { emit("juvenile") } }
+                "2" -> { path { emit("juvenile") } }
+                "3" -> { path { emit("mature") } }
+                "4" -> { path { emit("mature") } }
+                "5" -> { path { emit("mature") } }
+                "6" -> { path { emit("mature") } }
+                "7" -> { path { emit("mature") } }
+                "8" -> { path { emit("mature") } }
+                "9" -> { path { emit("mature") } }
+                _ -> { path { emit("senescent") } }
+            }
+        }
+    }
+
+    mapping calc_stage(tr: String, a: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { stage_for_fast(a) } }
+                "steady" -> { path { stage_for_steady(a) } }
+                _ -> { path { stage_for_hardy(a) } }
+            }
+        }
+    }
+
+    mapping metabolize_fast(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add2_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { sub2_floor0(en) } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    mapping metabolize_steady(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add2_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { sub1_floor0(en) } }
+                _ -> { path { sub2_floor0(en) } }
+            }
+        }
+    }
+
+    mapping metabolize_hardy(en: String, lvl: String) -> String {
+        path {
+            match(lvl) {
+                "rich" -> { path { add1_cap6(en) } }
+                "mild" -> { path { add1_cap6(en) } }
+                "poor" -> { path { en } }
+                _ -> { path { sub1_floor0(en) } }
+            }
+        }
+    }
+
+    mapping calc_energy(tr: String, en: String, lvl: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { metabolize_fast(en, lvl) } }
+                "steady" -> { path { metabolize_steady(en, lvl) } }
+                _ -> { path { metabolize_hardy(en, lvl) } }
+            }
+        }
+    }
+
+    mapping food_repro_ok(f: String) -> String {
+        path {
+            match(f) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping water_repro_ok(w: String) -> String {
+        path {
+            match(w) {
+                "0" -> { path { emit("no") } }
+                "1" -> { path { emit("no") } }
+                "2" -> { path { emit("no") } }
+                "3" -> { path { emit("no") } }
+                _ -> { path { emit("yes") } }
+            }
+        }
+    }
+
+    mapping env_repro_ok(f: String, w: String) -> String {
+        properties {
+            fok: String = food_repro_ok(f)
+            wok: String = water_repro_ok(w)
+        }
+        path {
+            match(fok) {
+                "yes" -> { path { wok } }
+                _ -> { path { emit("no") } }
+            }
+        }
+    }
+
+    mapping energy_ready(tr: String, en: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> {
+                    path {
+                        match(en) {
+                            "4" -> { path { emit("yes") } }
+                            "5" -> { path { emit("yes") } }
+                            "6" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+                _ -> {
+                    path {
+                        match(en) {
+                            "5" -> { path { emit("yes") } }
+                            "6" -> { path { emit("yes") } }
+                            _ -> { path { emit("no") } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping mutate_trait(tr: String) -> String {
+        path {
+            match(tr) {
+                "fast" -> { path { emit("steady") } }
+                "steady" -> { path { emit("hardy") } }
+                _ -> { path { emit("fast") } }
+            }
+        }
+    }
+
+    mapping resolve_child_trait(tr: String, ph: String) -> String {
+        path {
+            match(ph) {
+                "2" -> { path { mutate_trait(tr) } }
+                _ -> { path { tr } }
+            }
+        }
+    }
+
+    mapping next_mut_phase(ph: String) -> String {
+        path {
+            match(ph) {
+                "0" -> { path { emit("1") } }
+                "1" -> { path { emit("2") } }
+                _ -> { path { emit("0") } }
+            }
+        }
+    }
+
+    // --- Dynamic Species: Organism ---
+
+    dynamic shape Organism {
+        properties {
+            trait: String = "fast"
+            age: String = "0"
+            energy: String = "3"
+            generation: String = "0"
+            stage: String = "juvenile"
+            invariant energy < 10
+            invariant age < 20
+        }
+
+        mapping daily_life(env_lvl: String) {
+            properties {
+                na: String = BioTank.inc_count(age)
+                ns: String = BioTank.calc_stage(trait, na)
+                ne: String = BioTank.calc_energy(trait, energy, env_lvl)
+            }
+            path {
+                age := na ->
+                stage := ns ->
+                energy := ne
+            }
+        }
+
+        mapping spend_reproduction() {
+            properties {
+                ne: String = BioTank.sub2_floor0(energy)
+            }
+            path {
+                energy := ne
+            }
+        }
+
+        mapping get_trait() -> String { path { trait } }
+        mapping get_age() -> String { path { age } }
+        mapping get_energy() -> String { path { energy } }
+        mapping get_generation() -> String { path { generation } }
+        mapping get_stage() -> String { path { stage } }
+    }
+
+    // --- BioTank-owned Population & Ecosystem Lifecycle Mappings ---
+
+    mapping update_max_gen(g: String) {
+        properties {
+            is_gt: String = gt_small(g, max_gen)
+        }
+        path {
+            match(is_gt) {
+                "yes" -> { path { max_gen := g } }
+                _ -> { path { max_gen } }
+            }
+        }
+    }
+
+    mapping tally_individual(org: Ref<Organism>) {
+        properties {
+            tr: String = org.get_trait()
+            gn: String = org.get_generation()
+        }
+        path {
+            match(tr) {
+                "fast" -> { path { count_fast := inc_count(count_fast) } }
+                "steady" -> { path { count_steady := inc_count(count_steady) } }
+                _ -> { path { count_hardy := inc_count(count_hardy) } }
+            } ->
+            update_max_gen(gn)
+        }
+    }
+
+    mapping refresh_census() {
+        path {
+            count_fast := "0" ->
+            count_steady := "0" ->
+            count_hardy := "0" ->
+            max_gen := "0" ->
+            for_each(instances_of(Organism), tally_individual)
+        }
+    }
+
+    mapping seed_founders() {
+        path {
+            day_births := "0" ->
+            day_sen_deaths := "0" ->
+            day_env_deaths := "0" ->
+            spawn(Organism, trait = "fast", age = "1", energy = "3", generation = "0", stage = "juvenile") ->
+            spawn(Organism, trait = "fast", age = "1", energy = "3", generation = "0", stage = "juvenile") ->
+            refresh_census()
+        }
+    }
+
+    mapping advance_clock() {
+        properties {
+            nd: String = inc_count(day)
+        }
+        path {
+            day := nd ->
+            day_births := "0" ->
+            day_sen_deaths := "0" ->
+            day_env_deaths := "0"
+        }
+    }
+
+    mapping update_environment() {
+        properties {
+            nf: String = next_food(food, count_of(Organism))
+            nw: String = next_water(water, count_of(Organism))
+        }
+        path {
+            food := nf ->
+            water := nw
+        }
+    }
+
+    mapping step_individuals() {
+        properties {
+            lvl: String = env_stress(food, water)
+        }
+        path {
+            for_each(instances_of(Organism), daily_life, lvl)
+        }
+    }
+
+    mapping cull_if_dead(org: Ref<Organism>) {
+        properties {
+            st: String = org.get_stage()
+            en: String = org.get_energy()
+        }
+        path {
+            match(st) {
+                "senescent" -> {
+                    path {
+                        despawn(org) ->
+                        day_sen_deaths := inc_count(day_sen_deaths)
+                    }
+                }
+                _ -> {
+                    path {
+                        match(en) {
+                            "0" -> {
+                                path {
+                                    despawn(org) ->
+                                    day_env_deaths := inc_count(day_env_deaths)
+                                }
+                            }
+                            _ -> { path { end } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mapping cull_dead() {
+        path {
+            for_each(instances_of(Organism), cull_if_dead)
+        }
+    }
+
+    mapping try_reproduce(org: Ref<Organism>) {
+        properties {
+            st: String = org.get_stage()
+            tr: String = org.get_trait()
+            en: String = org.get_energy()
+            gn: String = org.get_generation()
+            ready: String = energy_ready(tr, en)
+            child_tr: String = resolve_child_trait(tr, mut_phase)
+            child_gn: String = inc_count(gn)
+            next_ph: String = next_mut_phase(mut_phase)
+        }
+        path {
+            match(st) {
+                "mature" -> {
+                    path {
+                        match(ready) {
+                            "yes" -> {
+                                path {
+                                    org.spend_reproduction() ->
+                                    mut_phase := next_ph ->
+                                    spawn(Organism, trait = child_tr, age = "0", energy = "3", generation = child_gn, stage = "juvenile") ->
+                                    day_births := inc_count(day_births)
+                                }
+                            }
+                            _ -> { path { end } }
+                        }
+                    }
+                }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping breed_mature() {
+        properties {
+            ok: String = env_repro_ok(food, water)
+        }
+        path {
+            match(ok) {
+                "yes" -> { path { for_each(instances_of(Organism), try_reproduce) } }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping step_day() {
+        path {
+            advance_clock() ->
+            update_environment() ->
+            step_individuals() ->
+            cull_dead() ->
+            breed_mature() ->
+            refresh_census()
+        }
+    }
+
+    // External world disturbance for the unexplained-event contrast run:
+    // removes all `fast` individuals while leaving food & water completely normal (`rich`).
+    mapping cull_fast_silent(org: Ref<Organism>) {
+        properties {
+            tr: String = org.get_trait()
+        }
+        path {
+            match(tr) {
+                "fast" -> { path { despawn(org) } }
+                _ -> { path { end } }
+            }
+        }
+    }
+
+    mapping apply_silent_blight() {
+        path {
+            advance_clock() ->
+            for_each(instances_of(Organism), cull_fast_silent) ->
+            refresh_census()
+        }
+    }
+
+    // --- Boundary-only pure observation accessors ---
+
+    boundary mapping population_count() -> Number {
+        path { count_of(Organism) }
+    }
+
+    boundary mapping live_snapshot() -> List<Ref<Organism>> {
+        path { instances_of(Organism) }
+    }
+
+    boundary mapping read_day() -> String { path { day } }
+    boundary mapping read_pop_str() -> String { path { num_to_count_str(count_of(Organism)) } }
+    boundary mapping read_food() -> String { path { food } }
+    boundary mapping read_water() -> String { path { water } }
+    boundary mapping read_env_band() -> String { path { env_stress(food, water) } }
+    boundary mapping read_fast() -> String { path { count_fast } }
+    boundary mapping read_steady() -> String { path { count_steady } }
+    boundary mapping read_hardy() -> String { path { count_hardy } }
+    boundary mapping read_max_gen() -> String { path { max_gen } }
+    boundary mapping read_births() -> String { path { day_births } }
+    boundary mapping read_sen_deaths() -> String { path { day_sen_deaths } }
+    boundary mapping read_env_deaths() -> String { path { day_env_deaths } }
+
+    // --- Boundary Shape: Growing Observer (`Keeper`) ---
+    //
+    // Input point `command` authorizes ONLY world-level interventions (`seed`, `advance_day`,
+    // `silent_blight`). No parameter or input channel can select the observer's focus, write
+    // its memory, or inject a question: all growth rules live strictly inside `Keeper`.
+
+    boundary shape Keeper {
+        properties {
+            role: String = "Keeper"
+            // Stage 1: Observer's private accumulated memory
+            obs_steps: String = "0"
+            last_day: String = "0"
+            prev_pop: String = "none"
+            cur_pop: String = "none"
+            peak_pop: String = "0"
+            last_food: String = "9"
+            last_water: String = "10"
+            last_env: String = "rich"
+            last_fast: String = "0"
+            last_steady: String = "0"
+            last_hardy: String = "0"
+            last_delta: String = "init"
+            calm_streak: String = "2"
+            // Stage 3: Unexplained anomaly detection state
+            mystery_flag: String = "no"
+            mystery_day: String = "none"
+        }
+
+        // World intervention input point (never used to instruct observation focus)
+        input command
+
+        // Stage 3: Declared unknown representing the observer's unresolved question
+        // (visible in Axiom 8 unresolved lists across check / verify / ir)
+        unknown why_unexplained_drop
+
+        // --- Pure internal observer rules (closed inside Keeper; zero writes) ---
+
+        mapping k_emit(v: String) -> String {
+            path { v }
+        }
+
+        mapping add3_count(n: String) -> String {
+            path {
+                match(n) {
+                    "0" -> { path { k_emit("3") } }
+                    "1" -> { path { k_emit("4") } }
+                    "2" -> { path { k_emit("5") } }
+                    "3" -> { path { k_emit("6") } }
+                    "4" -> { path { k_emit("7") } }
+                    "5" -> { path { k_emit("8") } }
+                    "6" -> { path { k_emit("9") } }
+                    "7" -> { path { k_emit("10") } }
+                    "8" -> { path { k_emit("11") } }
+                    "9" -> { path { k_emit("12") } }
+                    "10" -> { path { k_emit("13") } }
+                    "11" -> { path { k_emit("14") } }
+                    "12" -> { path { k_emit("15") } }
+                    "13" -> { path { k_emit("16") } }
+                    "14" -> { path { k_emit("17") } }
+                    "15" -> { path { k_emit("18") } }
+                    "16" -> { path { k_emit("19") } }
+                    "17" -> { path { k_emit("20") } }
+                    "18" -> { path { k_emit("21") } }
+                    "19" -> { path { k_emit("22") } }
+                    "20" -> { path { k_emit("23") } }
+                    "21" -> { path { k_emit("24") } }
+                    "22" -> { path { k_emit("25") } }
+                    "23" -> { path { k_emit("26") } }
+                    "24" -> { path { k_emit("27") } }
+                    "25" -> { path { k_emit("28") } }
+                    "26" -> { path { k_emit("29") } }
+                    "27" -> { path { k_emit("30") } }
+                    _ -> { path { k_emit("30+") } }
+                }
+            }
+        }
+
+        mapping count_tens(n: String) -> String {
+            path {
+                match(n) {
+                    "0" -> { path { k_emit("0") } }
+                    "1" -> { path { k_emit("0") } }
+                    "2" -> { path { k_emit("0") } }
+                    "3" -> { path { k_emit("0") } }
+                    "4" -> { path { k_emit("0") } }
+                    "5" -> { path { k_emit("0") } }
+                    "6" -> { path { k_emit("0") } }
+                    "7" -> { path { k_emit("0") } }
+                    "8" -> { path { k_emit("0") } }
+                    "9" -> { path { k_emit("0") } }
+                    "10" -> { path { k_emit("1") } }
+                    "11" -> { path { k_emit("1") } }
+                    "12" -> { path { k_emit("1") } }
+                    "13" -> { path { k_emit("1") } }
+                    "14" -> { path { k_emit("1") } }
+                    "15" -> { path { k_emit("1") } }
+                    "16" -> { path { k_emit("1") } }
+                    "17" -> { path { k_emit("1") } }
+                    "18" -> { path { k_emit("1") } }
+                    "19" -> { path { k_emit("1") } }
+                    "20" -> { path { k_emit("2") } }
+                    "21" -> { path { k_emit("2") } }
+                    "22" -> { path { k_emit("2") } }
+                    "23" -> { path { k_emit("2") } }
+                    "24" -> { path { k_emit("2") } }
+                    "25" -> { path { k_emit("2") } }
+                    "26" -> { path { k_emit("2") } }
+                    "27" -> { path { k_emit("2") } }
+                    "28" -> { path { k_emit("2") } }
+                    "29" -> { path { k_emit("2") } }
+                    "30" -> { path { k_emit("3") } }
+                    _ -> { path { k_emit("4") } }
+                }
+            }
+        }
+
+        mapping count_ones(n: String) -> String {
+            path {
+                match(n) {
+                    "0" -> { path { k_emit("0") } }
+                    "10" -> { path { k_emit("0") } }
+                    "20" -> { path { k_emit("0") } }
+                    "30" -> { path { k_emit("0") } }
+                    "1" -> { path { k_emit("1") } }
+                    "11" -> { path { k_emit("1") } }
+                    "21" -> { path { k_emit("1") } }
+                    "2" -> { path { k_emit("2") } }
+                    "12" -> { path { k_emit("2") } }
+                    "22" -> { path { k_emit("2") } }
+                    "3" -> { path { k_emit("3") } }
+                    "13" -> { path { k_emit("3") } }
+                    "23" -> { path { k_emit("3") } }
+                    "4" -> { path { k_emit("4") } }
+                    "14" -> { path { k_emit("4") } }
+                    "24" -> { path { k_emit("4") } }
+                    "5" -> { path { k_emit("5") } }
+                    "15" -> { path { k_emit("5") } }
+                    "25" -> { path { k_emit("5") } }
+                    "6" -> { path { k_emit("6") } }
+                    "16" -> { path { k_emit("6") } }
+                    "26" -> { path { k_emit("6") } }
+                    "7" -> { path { k_emit("7") } }
+                    "17" -> { path { k_emit("7") } }
+                    "27" -> { path { k_emit("7") } }
+                    "8" -> { path { k_emit("8") } }
+                    "18" -> { path { k_emit("8") } }
+                    "28" -> { path { k_emit("8") } }
+                    "9" -> { path { k_emit("9") } }
+                    "19" -> { path { k_emit("9") } }
+                    "29" -> { path { k_emit("9") } }
+                    _ -> { path { k_emit("9") } }
+                }
+            }
+        }
+
+        mapping ge_d1(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d2(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d3(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d4(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    "3" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d5(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    "3" -> { path { k_emit("no") } }
+                    "4" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d6(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    "3" -> { path { k_emit("no") } }
+                    "4" -> { path { k_emit("no") } }
+                    "5" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d7(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    "3" -> { path { k_emit("no") } }
+                    "4" -> { path { k_emit("no") } }
+                    "5" -> { path { k_emit("no") } }
+                    "6" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d8(a: String) -> String {
+            path {
+                match(a) {
+                    "0" -> { path { k_emit("no") } }
+                    "1" -> { path { k_emit("no") } }
+                    "2" -> { path { k_emit("no") } }
+                    "3" -> { path { k_emit("no") } }
+                    "4" -> { path { k_emit("no") } }
+                    "5" -> { path { k_emit("no") } }
+                    "6" -> { path { k_emit("no") } }
+                    "7" -> { path { k_emit("no") } }
+                    _ -> { path { k_emit("yes") } }
+                }
+            }
+        }
+
+        mapping ge_d9(a: String) -> String {
+            path {
+                match(a) {
+                    "9" -> { path { k_emit("yes") } }
+                    _ -> { path { k_emit("no") } }
+                }
+            }
+        }
+
+        mapping ge_digit(a: String, b: String) -> String {
+            path {
+                match(b) {
+                    "0" -> { path { k_emit("yes") } }
+                    "1" -> { path { ge_d1(a) } }
+                    "2" -> { path { ge_d2(a) } }
+                    "3" -> { path { ge_d3(a) } }
+                    "4" -> { path { ge_d4(a) } }
+                    "5" -> { path { ge_d5(a) } }
+                    "6" -> { path { ge_d6(a) } }
+                    "7" -> { path { ge_d7(a) } }
+                    "8" -> { path { ge_d8(a) } }
+                    _ -> { path { ge_d9(a) } }
+                }
+            }
+        }
+
+        mapping cmp_tens(ta: String, tb: String) -> String {
+            path {
+                match(ta) {
+                    "0" -> {
+                        path {
+                            match(tb) {
+                                "0" -> { path { k_emit("eq") } }
+                                _ -> { path { k_emit("lt") } }
+                            }
+                        }
+                    }
+                    "1" -> {
+                        path {
+                            match(tb) {
+                                "0" -> { path { k_emit("gt") } }
+                                "1" -> { path { k_emit("eq") } }
+                                _ -> { path { k_emit("lt") } }
+                            }
+                        }
+                    }
+                    "2" -> {
+                        path {
+                            match(tb) {
+                                "0" -> { path { k_emit("gt") } }
+                                "1" -> { path { k_emit("gt") } }
+                                "2" -> { path { k_emit("eq") } }
+                                _ -> { path { k_emit("lt") } }
+                            }
+                        }
+                    }
+                    "3" -> {
+                        path {
+                            match(tb) {
+                                "4" -> { path { k_emit("lt") } }
+                                "3" -> { path { k_emit("eq") } }
+                                _ -> { path { k_emit("gt") } }
+                            }
+                        }
+                    }
+                    _ -> {
+                        path {
+                            match(tb) {
+                                "4" -> { path { k_emit("eq") } }
+                                _ -> { path { k_emit("gt") } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        mapping ge_count(a: String, b: String) -> String {
+            properties {
+                tc: String = cmp_tens(count_tens(a), count_tens(b))
+                oa: String = count_ones(a)
+                ob: String = count_ones(b)
+            }
+            path {
+                match(tc) {
+                    "gt" -> { path { k_emit("yes") } }
+                    "lt" -> { path { k_emit("no") } }
+                    _ -> { path { ge_digit(oa, ob) } }
+                }
+            }
+        }
+
+        mapping max_count(a: String, b: String) -> String {
+            properties {
+                a_ge: String = ge_count(a, b)
+            }
+            path {
+                match(a_ge) {
+                    "yes" -> { path { a } }
+                    _ -> { path { b } }
+                }
+            }
+        }
+
+        // Classify population transition between previous recorded pop and current pop:
+        //   prev == "none"    -> "init"
+        //   cur >= prev + 3   -> "surge"
+        //   prev >= cur + 3   -> "crash"
+        //   otherwise         -> "steady"
+        mapping classify_delta(prev_p: String, cur_p: String) -> String {
+            properties {
+                is_surge: String = ge_count(cur_p, add3_count(prev_p))
+                is_crash: String = ge_count(prev_p, add3_count(cur_p))
+            }
+            path {
+                match(prev_p) {
+                    "none" -> { path { k_emit("init") } }
+                    _ -> {
+                        path {
+                            match(is_surge) {
+                                "yes" -> { path { k_emit("surge") } }
+                                _ -> {
+                                    path {
+                                        match(is_crash) {
+                                            "yes" -> { path { k_emit("crash") } }
+                                            _ -> { path { k_emit("steady") } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Track consecutive calm steps (resets to "0" on surge/crash; increments on init/steady).
+        mapping next_calm_streak(cur_streak: String, delta_kind: String) -> String {
+            path {
+                match(delta_kind) {
+                    "surge" -> { path { k_emit("0") } }
+                    "crash" -> { path { k_emit("0") } }
+                    _ -> { path { BioTank.inc_count(cur_streak) } }
+                }
+            }
+        }
+
+        // Stage 3 rule: detect an unexplained event strictly from observer memory & world readings.
+        // A sharp crash (`delta == "crash"`) while the environment is normal (`env == "rich"`)
+        // cannot be explained by crowding stress, so the observer marks a persistent mystery.
+        mapping assess_mystery(cur_flag: String, delta_kind: String, env_band: String) -> String {
+            path {
+                match(cur_flag) {
+                    "yes" -> { path { k_emit("yes") } }
+                    _ -> {
+                        path {
+                            match(delta_kind) {
+                                "crash" -> {
+                                    path {
+                                        match(env_band) {
+                                            "rich" -> { path { k_emit("yes") } }
+                                            _ -> { path { k_emit("no") } }
+                                        }
+                                    }
+                                }
+                                _ -> { path { k_emit("no") } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        mapping next_mystery_day(
+            cur_flag: String,
+            cur_mday: String,
+            delta_kind: String,
+            env_band: String,
+            day_str: String
+        ) -> String {
+            path {
+                match(cur_flag) {
+                    "yes" -> { path { cur_mday } }
+                    _ -> {
+                        path {
+                            match(delta_kind) {
+                                "crash" -> {
+                                    path {
+                                        match(env_band) {
+                                            "rich" -> { path { day_str } }
+                                            _ -> { path { cur_mday } }
+                                        }
+                                    }
+                                }
+                                _ -> { path { cur_mday } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stage 2 rule: adaptive focus selection closed strictly on Keeper's internal memory.
+        //   mystery == "yes"                   -> "inquiry"  (full detail + declared unknown question)
+        //   delta in {"surge", "crash"}        -> "detailed" (full detail: env, traits, max_gen, flow)
+        //   calm_streak in {"0", "1"}          -> "detailed" (post-change vigilance from multi-day memory)
+        //   otherwise (calm_streak >= 2)       -> "summary"  (compact day + population + memory summary)
+        mapping choose_focus(delta_kind: String, streak: String, mystery: String) -> String {
+            path {
+                match(mystery) {
+                    "yes" -> { path { k_emit("inquiry") } }
+                    _ -> {
+                        path {
+                            match(delta_kind) {
+                                "surge" -> { path { k_emit("detailed") } }
+                                "crash" -> { path { k_emit("detailed") } }
+                                _ -> {
+                                    path {
+                                        match(streak) {
+                                            "0" -> { path { k_emit("detailed") } }
+                                            "1" -> { path { k_emit("detailed") } }
+                                            _ -> { path { k_emit("summary") } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pure view formatters (zero writes)
+        mapping memory_summary_token() -> LexedToken {
+            path {
+                token(
+                    "Memory",
+                    pair(
+                        token("Steps", obs_steps),
+                        pair(
+                            token("PrevPop", prev_pop),
+                            pair(
+                                token("PeakPop", peak_pop),
+                                pair(
+                                    token("Delta", last_delta),
+                                    token("CalmStreak", calm_streak)
+                                )
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        mapping summary_view(d: String, p: String) -> LexedToken {
+            path {
+                token(
+                    role,
+                    token(
+                        "Focus",
+                        pair(
+                            "summary",
+                            pair(
+                                token("Day", d),
+                                pair(
+                                    token("Pop", p),
+                                    memory_summary_token()
+                                )
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        mapping detailed_body(
+            d: String,
+            p: String,
+            f: String,
+            w: String,
+            eb: String,
+            cf: String,
+            cs: String,
+            ch: String,
+            mg: String,
+            br: String,
+            sd: String,
+            ed: String
+        ) -> LexedToken {
+            path {
+                token(
+                    "Detail",
+                    pair(
+                        token("Day", d),
+                        pair(
+                            token("Pop", p),
+                            pair(
+                                token("Env", pair(token("Food", f), pair(token("Water", w), token("Band", eb)))),
+                                pair(
+                                    token("Traits", pair(token("fast", cf), pair(token("steady", cs), token("hardy", ch)))),
+                                    pair(
+                                        token("MaxGen", mg),
+                                        pair(
+                                            token("Flow", pair(token("Births", br), pair(token("SenDeaths", sd), token("EnvDeaths", ed)))),
+                                            memory_summary_token()
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        // --- Pure Observation Mappings (zero writes in transitive closure) ---
+
+        observe mapping observe() -> LexedToken {
+            properties {
+                focus: String = choose_focus(last_delta, calm_streak, mystery_flag)
+                d: String = BioTank.read_day()
+                p: String = BioTank.read_pop_str()
+                f: String = BioTank.read_food()
+                w: String = BioTank.read_water()
+                eb: String = BioTank.read_env_band()
+                cf: String = BioTank.read_fast()
+                cs: String = BioTank.read_steady()
+                ch: String = BioTank.read_hardy()
+                mg: String = BioTank.read_max_gen()
+                br: String = BioTank.read_births()
+                sd: String = BioTank.read_sen_deaths()
+                ed: String = BioTank.read_env_deaths()
+            }
+            path {
+                match(focus) {
+                    "summary" -> {
+                        path {
+                            summary_view(d, p)
+                        }
+                    }
+                    "detailed" -> {
+                        path {
+                            token(
+                                role,
+                                token(
+                                    "Focus",
+                                    pair(
+                                        "detailed",
+                                        detailed_body(d, p, f, w, eb, cf, cs, ch, mg, br, sd, ed)
+                                    )
+                                )
+                            )
+                        }
+                    }
+                    _ -> {
+                        path {
+                            why_unexplained_drop ->
+                            token(
+                                role,
+                                token(
+                                    "Focus",
+                                    pair(
+                                        "inquiry",
+                                        pair(
+                                            detailed_body(d, p, f, w, eb, cf, cs, ch, mg, br, sd, ed),
+                                            token(
+                                                "Question",
+                                                pair(
+                                                    token("Unknown", "why_unexplained_drop"),
+                                                    token("DetectedDay", mystery_day)
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        observe mapping observe_memory() -> LexedToken {
+            path {
+                token(
+                    "MemoryDump",
+                    pair(
+                        token("Steps", obs_steps),
+                        pair(
+                            token("LastDay", last_day),
+                            pair(
+                                token("PrevPop", prev_pop),
+                                pair(
+                                    token("CurPop", cur_pop),
+                                    pair(
+                                        token("PeakPop", peak_pop),
+                                        pair(
+                                            token("Env", pair(token("Food", last_food), pair(token("Water", last_water), token("Band", last_env)))),
+                                            pair(
+                                                token("Traits", pair(token("fast", last_fast), pair(token("steady", last_steady), token("hardy", last_hardy)))),
+                                                pair(
+                                                    token("Delta", last_delta),
+                                                    pair(
+                                                        token("CalmStreak", calm_streak),
+                                                        pair(
+                                                            token("Mystery", mystery_flag),
+                                                            token("MysteryDay", mystery_day)
+                                                        )
+                                                    )
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            }
+        }
+
+        observe mapping observe_count() -> Number {
+            path { BioTank.population_count() }
+        }
+
+        observe mapping observe_live() -> List<Ref<BioTank.Organism>> {
+            path { BioTank.live_snapshot() }
+        }
+
+        // --- World Interventions + Closed Post-Step Self-Recording ---
+        // Each world transition passes `command` strictly for the BioTank world step,
+        // then updates Keeper's own private memory using the exact same closed internal rules.
+
+        mapping seed() {
+            path {
+                command ->
+                BioTank.seed_founders() ->
+                obs_steps := BioTank.inc_count(obs_steps) ->
+                last_day := BioTank.read_day() ->
+                prev_pop := cur_pop ->
+                cur_pop := BioTank.read_pop_str() ->
+                peak_pop := max_count(peak_pop, cur_pop) ->
+                last_food := BioTank.read_food() ->
+                last_water := BioTank.read_water() ->
+                last_env := BioTank.read_env_band() ->
+                last_fast := BioTank.read_fast() ->
+                last_steady := BioTank.read_steady() ->
+                last_hardy := BioTank.read_hardy() ->
+                last_delta := classify_delta(prev_pop, cur_pop) ->
+                calm_streak := next_calm_streak(calm_streak, last_delta) ->
+                mystery_day := next_mystery_day(mystery_flag, mystery_day, last_delta, last_env, last_day) ->
+                mystery_flag := assess_mystery(mystery_flag, last_delta, last_env)
+            }
+        }
+
+        mapping advance_day() {
+            path {
+                command ->
+                BioTank.step_day() ->
+                obs_steps := BioTank.inc_count(obs_steps) ->
+                last_day := BioTank.read_day() ->
+                prev_pop := cur_pop ->
+                cur_pop := BioTank.read_pop_str() ->
+                peak_pop := max_count(peak_pop, cur_pop) ->
+                last_food := BioTank.read_food() ->
+                last_water := BioTank.read_water() ->
+                last_env := BioTank.read_env_band() ->
+                last_fast := BioTank.read_fast() ->
+                last_steady := BioTank.read_steady() ->
+                last_hardy := BioTank.read_hardy() ->
+                last_delta := classify_delta(prev_pop, cur_pop) ->
+                calm_streak := next_calm_streak(calm_streak, last_delta) ->
+                mystery_day := next_mystery_day(mystery_flag, mystery_day, last_delta, last_env, last_day) ->
+                mystery_flag := assess_mystery(mystery_flag, last_delta, last_env)
+            }
+        }
+
+        mapping silent_blight() {
+            path {
+                command ->
+                BioTank.apply_silent_blight() ->
+                obs_steps := BioTank.inc_count(obs_steps) ->
+                last_day := BioTank.read_day() ->
+                prev_pop := cur_pop ->
+                cur_pop := BioTank.read_pop_str() ->
+                peak_pop := max_count(peak_pop, cur_pop) ->
+                last_food := BioTank.read_food() ->
+                last_water := BioTank.read_water() ->
+                last_env := BioTank.read_env_band() ->
+                last_fast := BioTank.read_fast() ->
+                last_steady := BioTank.read_steady() ->
+                last_hardy := BioTank.read_hardy() ->
+                last_delta := classify_delta(prev_pop, cur_pop) ->
+                calm_streak := next_calm_streak(calm_streak, last_delta) ->
+                mystery_day := next_mystery_day(mystery_flag, mystery_day, last_delta, last_env, last_day) ->
+                mystery_flag := assess_mystery(mystery_flag, last_delta, last_env)
+            }
+        }
+    }
+}

@@ -1,0 +1,55 @@
+// v4 sample 10: TypeChecker, rewritten for the v4 core
+// Sources: docs/specs/language/type-system-spec.md section 3.1,
+// "shape TypeChecker" inside "space TypeVerification" (audit fragment
+// #7), and docs/specs/language/operator-spec.md section 3,
+// "shape TypeChecker" inside "space OperatorTypeChecking" (audit
+// fragment #18). Both v3 texts chained step names that were never
+// defined as mappings. This rewrite keeps the intent -- a checker
+// shape whose check_type path runs analysis, constraint verification,
+// compatibility, and property validation in order -- with every step
+// defined as a mapping of the shape, so the program actually runs.
+
+space TypeVerification {
+    shape TypeChecker {
+        properties {
+            complete: Boolean = true
+            sound: Boolean = true
+        }
+
+        mapping analyze_structure() {
+            path {
+                token("structure", complete)
+            }
+        }
+
+        mapping verify_constraints() {
+            path {
+                token("constraints", sound)
+            }
+        }
+
+        mapping check_compatibility() {
+            path {
+                token("compatibility", complete)
+            }
+        }
+
+        mapping validate_properties() {
+            path {
+                token("properties", sound)
+            }
+        }
+
+        mapping check_type() {
+            path {
+                analyze_structure -> verify_constraints -> check_compatibility -> validate_properties
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            TypeVerification.TypeChecker.check_type
+        }
+    }
+}

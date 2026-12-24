@@ -1,0 +1,32 @@
+// v4 sample 06: statically verifiable invariant
+// Rule shown: axiom 7 (preservation must be declared as an invariant
+// and verified). The invariant preserves_euler_characteristic() is
+// checked statically: Torus and KleinBottle both have Euler
+// characteristic 0, so the declared mapping deform(): Torus ->
+// KleinBottle preserves it and passes check and verify without running.
+//
+// Note: for a path made of bare type names, a bare stdlib step with
+// no current value yields the type name itself ("(out: Torus)") in
+// both the Python interpreter and the generated C program; the two
+// runtime traces are byte-identical, and tests/test_v4_samples.py
+// pins that parity.
+
+space Geometry {
+    shape Surface {
+        properties {
+            invariant preserves_euler_characteristic()
+        }
+
+        mapping deform(): Torus -> KleinBottle {
+            path {
+                Torus -> KleinBottle
+            }
+        }
+    }
+
+    mapping main() {
+        path {
+            Geometry.Surface.deform
+        }
+    }
+}

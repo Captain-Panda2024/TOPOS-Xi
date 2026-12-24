@@ -1,0 +1,15 @@
+// NEGATIVE SAMPLE -- expected result: REJECTED at the syntax stage.
+// Rule violated: grammar-spec v4.0 section 1 (reserved words) and
+// section 2.4 (a mapping name must be an identifier). "transform" is a
+// reserved word, not an identifier, so it cannot name a mapping. This
+// is one of the two plain grammar errors in the v3 fragment
+// "shape ExampleShape" (FRAGMENT_AUDIT classification B); the corrected
+// form is samples-v4/positive/09_example_shape_v4.topology.
+
+space Broken {
+    mapping transform() {
+        path {
+            end
+        }
+    }
+}
